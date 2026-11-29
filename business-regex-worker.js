@@ -19799,15 +19799,39 @@ function withoutReasoning(value, rules) {
   const chunks = [];
   let after = 0;
   let open2;
-  for (const match of value.matchAll(/<(\/?)(thinking|think)>/gi)) {
-    const name = match[2].toLowerCase();
-    if (!open2 && !match[1]) {
-      chunks.push(value.slice(after, match.index));
-      open2 = name;
-    } else if (open2 === name && match[1]) {
-      chunks.push(" ");
-      after = match.index + match[0].length;
-      open2 = void 0;
+  let braceDepth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index];
+    if (open2) {
+      if (char === "<" && value[index + 1] === "/") {
+        const closeMatch = /^<\/(thinking|think)>/i.exec(value.slice(index, index + 12));
+        if (closeMatch && closeMatch[1].toLowerCase() === open2) {
+          chunks.push(" ");
+          index += closeMatch[0].length - 1;
+          after = index + 1;
+          open2 = void 0;
+        }
+      }
+      continue;
+    }
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"' && braceDepth > 0) inString = true;
+    else if (char === "{") braceDepth += 1;
+    else if (char === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (char === "<") {
+      const openMatch = /^<(thinking|think)>/i.exec(value.slice(index, index + 11));
+      if (openMatch) {
+        chunks.push(value.slice(after, index));
+        open2 = openMatch[1].toLowerCase();
+        index += openMatch[0].length - 1;
+      }
     }
   }
   if (!open2) chunks.push(value.slice(after));
@@ -19853,7 +19877,7 @@ function lenientObject(text, start, budget) {
   const open2 = [];
   let inString = false;
   let escaped = false;
-  let rewritten = "";
+  const out = [];
   const nextNonSpace = (from) => {
     let cursor = from;
     while (cursor < text.length && /\s/.test(text.charAt(cursor))) {
@@ -19861,6 +19885,29 @@ function lenientObject(text, start, budget) {
       cursor += 1;
     }
     return cursor;
+  };
+  const looksLikeObjectKey = (quotePos) => {
+    let cursor = quotePos + 1;
+    let keyEscaped = false;
+    while (cursor < text.length) {
+      budget.spend();
+      const ch = text.charAt(cursor);
+      if (ch === "\n" || ch === "\r") return false;
+      if (keyEscaped) keyEscaped = false;
+      else if (ch === "\\") keyEscaped = true;
+      else if (ch === '"') return text.charAt(nextNonSpace(cursor + 1)) === ":";
+      cursor += 1;
+    }
+    return false;
+  };
+  const stripTrailingComma = () => {
+    for (let cursor = out.length - 1; cursor >= 0; cursor -= 1) {
+      budget.spend();
+      const token = out[cursor];
+      if (token === "" || /^\s+$/.test(token)) continue;
+      if (token === ",") out[cursor] = "";
+      return;
+    }
   };
   for (let index = start; index < text.length; index += 1) {
     budget.spend();
@@ -19880,8 +19927,9 @@ function lenientObject(text, start, budget) {
           closesString = nextChar === ":";
         } else if (top?.kind === "{") {
           if (nextChar === ",") {
-            const afterComma = text.charAt(nextNonSpace(next + 1));
-            closesString = afterComma === '"' || afterComma === "}" || afterComma === "{" && lastArrayIndex(open2) >= 0;
+            const afterCommaPos = nextNonSpace(next + 1);
+            const afterComma = text.charAt(afterCommaPos);
+            closesString = afterComma === '"' && looksLikeObjectKey(afterCommaPos) || afterComma === "}" || afterComma === "{" && lastArrayIndex(open2) >= 0;
           } else if (nextChar === "}" || nextChar === "]" && lastArrayIndex(open2) >= 0) {
             const afterClose = text.charAt(nextNonSpace(next + 1));
             closesString = open2.length <= 1 || afterClose === "" || ",}[]".includes(afterClose);
@@ -19915,10 +19963,10 @@ function lenientObject(text, start, budget) {
       if (top?.kind === "{") {
         const arrayIndex = lastArrayIndex(open2);
         if (arrayIndex >= 0 && text.charAt(nextNonSpace(index + 1)) === "{") {
-          rewritten = rewritten.replace(/,(\s*)$/, "$1");
+          stripTrailingComma();
           while (open2.length - 1 > arrayIndex) {
             open2.pop();
-            rewritten += "}";
+            out.push("}");
           }
         } else {
           top.afterColon = false;
@@ -19927,19 +19975,22 @@ function lenientObject(text, start, budget) {
     } else if (char === "]") {
       const arrayIndex = lastArrayIndex(open2);
       if (arrayIndex < 0) continue;
-      rewritten = rewritten.replace(/,(\s*)$/, "$1");
+      stripTrailingComma();
       while (open2.length - 1 > arrayIndex) {
         open2.pop();
-        rewritten += "}";
+        out.push("}");
       }
       open2.pop();
     } else if (char === "}") {
       if (open2.at(-1)?.kind === "[") continue;
-      rewritten = rewritten.replace(/,(\s*)$/, "$1");
+      stripTrailingComma();
       open2.pop();
-      if (!open2.length) return { text: rewritten + char, end: index + 1 };
+      if (!open2.length) {
+        out.push(char);
+        return { text: out.join(""), end: index + 1 };
+      }
     }
-    rewritten += emitted;
+    out.push(emitted);
   }
   return void 0;
 }
@@ -19975,11 +20026,12 @@ function parseProviderJsonObject(raw, label, requiredKey, rules = {}) {
     }
   };
   while (start >= 0) {
+    if (keyToken && found > 0 && cleaned.indexOf(keyToken, start) < 0) break;
     if (++attempts > MAX_CANDIDATES) throw new Error("\u6A21\u578B\u54CD\u5E94 JSON \u5019\u9009\u5BF9\u8C61\u8D85\u8FC7 256 \u4E2A\u3002");
     const end = ends.get(start);
     const slice = end === void 0 ? void 0 : cleaned.slice(start, end);
     let nextEnd = end;
-    let candidate = slice !== void 0 && (!keyToken || slice.includes(keyToken) || found === 0) ? parse3(slice) : void 0;
+    let candidate = slice !== void 0 ? parse3(slice) : void 0;
     if (!candidate && (!keyToken || cleaned.indexOf(keyToken, start) >= 0)) {
       if (++repairs > MAX_REPAIRS) throw new Error("\u6A21\u578B\u54CD\u5E94 JSON \u4FEE\u590D\u6B21\u6570\u8D85\u8FC7 16 \u6B21\u3002");
       const repaired = lenientObject(cleaned, start, budget);
@@ -19998,7 +20050,8 @@ function parseProviderJsonObject(raw, label, requiredKey, rules = {}) {
   }
   if (value) return value;
   const message = found && requiredKey ? `${label}\u54CD\u5E94\u4E2D\u7684 JSON \u5BF9\u8C61\u90FD\u7F3A\u5C11 "${requiredKey}" \u5B57\u6BB5\uFF1B\u56DE\u590D\u53EF\u80FD\u88AB\u622A\u65AD\u6216\u683C\u5F0F\u4E0D\u7B26\u3002` : `${label}\u54CD\u5E94\u4E2D\u6CA1\u6709\u627E\u5230\u5B8C\u6574\u7684 JSON \u5BF9\u8C61\uFF1B\u56DE\u590D\u53EF\u80FD\u88AB\u622A\u65AD\u6216\u4E0D\u542B JSON\u3002`;
-  throw new Error(`${message} \u56DE\u590D\u957F\u5EA6\uFF1A${raw.length} \u5B57\u7B26\uFF1B\u56DE\u590D\u672B\u5C3E\uFF08\u6700\u591A 200 \u5B57\u7B26\uFF09\uFF1A${raw.slice(-200).replace(/\s+/g, " ").trim()}${diagnostic}`);
+  const tailSource = cleaned.trim() ? cleaned : raw;
+  throw new Error(`${message} \u56DE\u590D\u957F\u5EA6\uFF1A${raw.length} \u5B57\u7B26\uFF1B\u56DE\u590D\u672B\u5C3E\uFF08\u6700\u591A 200 \u5B57\u7B26\uFF09\uFF1A${tailSource.slice(-200).replace(/\s+/g, " ").trim()}${diagnostic}`);
 }
 
 // src/shared/continuity.ts

@@ -21746,7 +21746,7 @@ var init_schemas3 = __esm({
         keywords: external_exports.array(external_exports.string().trim().min(1).max(240)).max(100).default([]),
         status: external_exports.enum(MEMORY_ENTRY_STATUSES),
         values: external_exports.record(external_exports.string(), external_exports.unknown())
-      }),
+      }).strict(),
       external_exports.object({
         action: external_exports.literal("update"),
         typeId: identifierSchema,
@@ -21758,13 +21758,13 @@ var init_schemas3 = __esm({
           keywords: external_exports.array(external_exports.string().trim().min(1).max(240)).max(100).optional(),
           status: external_exports.enum(MEMORY_ENTRY_STATUSES).optional(),
           values: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
-        }).refine((changes) => Object.keys(changes).length > 0, "Update changes cannot be empty.")
-      }),
+        }).strict().refine((changes) => Object.keys(changes).length > 0, "Update changes cannot be empty.")
+      }).strict(),
       external_exports.object({
         action: external_exports.literal("delete"),
         typeId: identifierSchema,
         rowId: identifierSchema
-      })
+      }).strict()
     ]);
     extractionPayloadSchema = external_exports.object({
       operations: external_exports.array(extractionOperationSchema).max(500)
@@ -24473,7 +24473,7 @@ var init_client = __esm({
 
 // src/shared/build-info.ts
 init_domain();
-var ECHOES_BUILD_INFO = { appVersion: "4.2.6", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
+var ECHOES_BUILD_INFO = { appVersion: "4.2.7", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
 
 // src/extension/summary/summary-coordinator.ts
 init_summary_prompts();
@@ -33661,15 +33661,39 @@ function withoutReasoning(value, rules) {
   const chunks = [];
   let after = 0;
   let open3;
-  for (const match of value.matchAll(/<(\/?)(thinking|think)>/gi)) {
-    const name = match[2].toLowerCase();
-    if (!open3 && !match[1]) {
-      chunks.push(value.slice(after, match.index));
-      open3 = name;
-    } else if (open3 === name && match[1]) {
-      chunks.push(" ");
-      after = match.index + match[0].length;
-      open3 = void 0;
+  let braceDepth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index];
+    if (open3) {
+      if (char === "<" && value[index + 1] === "/") {
+        const closeMatch = /^<\/(thinking|think)>/i.exec(value.slice(index, index + 12));
+        if (closeMatch && closeMatch[1].toLowerCase() === open3) {
+          chunks.push(" ");
+          index += closeMatch[0].length - 1;
+          after = index + 1;
+          open3 = void 0;
+        }
+      }
+      continue;
+    }
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"' && braceDepth > 0) inString = true;
+    else if (char === "{") braceDepth += 1;
+    else if (char === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (char === "<") {
+      const openMatch = /^<(thinking|think)>/i.exec(value.slice(index, index + 11));
+      if (openMatch) {
+        chunks.push(value.slice(after, index));
+        open3 = openMatch[1].toLowerCase();
+        index += openMatch[0].length - 1;
+      }
     }
   }
   if (!open3) chunks.push(value.slice(after));
@@ -33715,7 +33739,7 @@ function lenientObject(text, start, budget) {
   const open3 = [];
   let inString = false;
   let escaped = false;
-  let rewritten = "";
+  const out = [];
   const nextNonSpace = (from) => {
     let cursor = from;
     while (cursor < text.length && /\s/.test(text.charAt(cursor))) {
@@ -33723,6 +33747,29 @@ function lenientObject(text, start, budget) {
       cursor += 1;
     }
     return cursor;
+  };
+  const looksLikeObjectKey = (quotePos) => {
+    let cursor = quotePos + 1;
+    let keyEscaped = false;
+    while (cursor < text.length) {
+      budget.spend();
+      const ch = text.charAt(cursor);
+      if (ch === "\n" || ch === "\r") return false;
+      if (keyEscaped) keyEscaped = false;
+      else if (ch === "\\") keyEscaped = true;
+      else if (ch === '"') return text.charAt(nextNonSpace(cursor + 1)) === ":";
+      cursor += 1;
+    }
+    return false;
+  };
+  const stripTrailingComma = () => {
+    for (let cursor = out.length - 1; cursor >= 0; cursor -= 1) {
+      budget.spend();
+      const token = out[cursor];
+      if (token === "" || /^\s+$/.test(token)) continue;
+      if (token === ",") out[cursor] = "";
+      return;
+    }
   };
   for (let index = start; index < text.length; index += 1) {
     budget.spend();
@@ -33742,8 +33789,9 @@ function lenientObject(text, start, budget) {
           closesString = nextChar === ":";
         } else if (top?.kind === "{") {
           if (nextChar === ",") {
-            const afterComma = text.charAt(nextNonSpace(next + 1));
-            closesString = afterComma === '"' || afterComma === "}" || afterComma === "{" && lastArrayIndex(open3) >= 0;
+            const afterCommaPos = nextNonSpace(next + 1);
+            const afterComma = text.charAt(afterCommaPos);
+            closesString = afterComma === '"' && looksLikeObjectKey(afterCommaPos) || afterComma === "}" || afterComma === "{" && lastArrayIndex(open3) >= 0;
           } else if (nextChar === "}" || nextChar === "]" && lastArrayIndex(open3) >= 0) {
             const afterClose = text.charAt(nextNonSpace(next + 1));
             closesString = open3.length <= 1 || afterClose === "" || ",}[]".includes(afterClose);
@@ -33777,10 +33825,10 @@ function lenientObject(text, start, budget) {
       if (top?.kind === "{") {
         const arrayIndex = lastArrayIndex(open3);
         if (arrayIndex >= 0 && text.charAt(nextNonSpace(index + 1)) === "{") {
-          rewritten = rewritten.replace(/,(\s*)$/, "$1");
+          stripTrailingComma();
           while (open3.length - 1 > arrayIndex) {
             open3.pop();
-            rewritten += "}";
+            out.push("}");
           }
         } else {
           top.afterColon = false;
@@ -33789,19 +33837,22 @@ function lenientObject(text, start, budget) {
     } else if (char === "]") {
       const arrayIndex = lastArrayIndex(open3);
       if (arrayIndex < 0) continue;
-      rewritten = rewritten.replace(/,(\s*)$/, "$1");
+      stripTrailingComma();
       while (open3.length - 1 > arrayIndex) {
         open3.pop();
-        rewritten += "}";
+        out.push("}");
       }
       open3.pop();
     } else if (char === "}") {
       if (open3.at(-1)?.kind === "[") continue;
-      rewritten = rewritten.replace(/,(\s*)$/, "$1");
+      stripTrailingComma();
       open3.pop();
-      if (!open3.length) return { text: rewritten + char, end: index + 1 };
+      if (!open3.length) {
+        out.push(char);
+        return { text: out.join(""), end: index + 1 };
+      }
     }
-    rewritten += emitted;
+    out.push(emitted);
   }
   return void 0;
 }
@@ -33837,11 +33888,12 @@ function parseProviderJsonObject(raw2, label, requiredKey, rules = {}) {
     }
   };
   while (start >= 0) {
+    if (keyToken && found > 0 && cleaned.indexOf(keyToken, start) < 0) break;
     if (++attempts > MAX_CANDIDATES) throw new Error("\u6A21\u578B\u54CD\u5E94 JSON \u5019\u9009\u5BF9\u8C61\u8D85\u8FC7 256 \u4E2A\u3002");
     const end = ends.get(start);
     const slice = end === void 0 ? void 0 : cleaned.slice(start, end);
     let nextEnd = end;
-    let candidate = slice !== void 0 && (!keyToken || slice.includes(keyToken) || found === 0) ? parse4(slice) : void 0;
+    let candidate = slice !== void 0 ? parse4(slice) : void 0;
     if (!candidate && (!keyToken || cleaned.indexOf(keyToken, start) >= 0)) {
       if (++repairs > MAX_REPAIRS) throw new Error("\u6A21\u578B\u54CD\u5E94 JSON \u4FEE\u590D\u6B21\u6570\u8D85\u8FC7 16 \u6B21\u3002");
       const repaired = lenientObject(cleaned, start, budget);
@@ -33860,7 +33912,8 @@ function parseProviderJsonObject(raw2, label, requiredKey, rules = {}) {
   }
   if (value) return value;
   const message = found && requiredKey ? `${label}\u54CD\u5E94\u4E2D\u7684 JSON \u5BF9\u8C61\u90FD\u7F3A\u5C11 "${requiredKey}" \u5B57\u6BB5\uFF1B\u56DE\u590D\u53EF\u80FD\u88AB\u622A\u65AD\u6216\u683C\u5F0F\u4E0D\u7B26\u3002` : `${label}\u54CD\u5E94\u4E2D\u6CA1\u6709\u627E\u5230\u5B8C\u6574\u7684 JSON \u5BF9\u8C61\uFF1B\u56DE\u590D\u53EF\u80FD\u88AB\u622A\u65AD\u6216\u4E0D\u542B JSON\u3002`;
-  throw new Error(`${message} \u56DE\u590D\u957F\u5EA6\uFF1A${raw2.length} \u5B57\u7B26\uFF1B\u56DE\u590D\u672B\u5C3E\uFF08\u6700\u591A 200 \u5B57\u7B26\uFF09\uFF1A${raw2.slice(-200).replace(/\s+/g, " ").trim()}${diagnostic}`);
+  const tailSource = cleaned.trim() ? cleaned : raw2;
+  throw new Error(`${message} \u56DE\u590D\u957F\u5EA6\uFF1A${raw2.length} \u5B57\u7B26\uFF1B\u56DE\u590D\u672B\u5C3E\uFF08\u6700\u591A 200 \u5B57\u7B26\uFF09\uFF1A${tailSource.slice(-200).replace(/\s+/g, " ").trim()}${diagnostic}`);
 }
 
 // src/extension/continuity-recall.ts
@@ -37252,10 +37305,21 @@ function uniqueDataName(rows, typeId, dataName, exceptRowId) {
     (row) => row.typeId === typeId && row.id !== exceptRowId && row.dataName.trim().toLocaleLowerCase() === normalized
   );
 }
-function validateAliases(rows, row) {
+function validateAliases(rows, row, types2, previousRow, explicitNames) {
+  const rules = getSettings().businessRegex;
   const normalize = (name) => name.trim().toLocaleLowerCase();
-  const names = new Set([row.dataName, ...row.aliases ?? []].map(normalize));
-  const conflict = rows.find((other) => other.id !== row.id && other.typeId === row.typeId && [other.dataName, ...other.aliases ?? []].some((name) => names.has(normalize(name))));
+  const rowAliases = types2 ? declaredAliases(row, types2, rules) : row.aliases ?? [];
+  const previousUnchanged = previousRow && types2 ? new Set([previousRow.dataName, ...declaredAliases(previousRow, types2, rules)].map(normalize)) : void 0;
+  const explicitSet = new Set((explicitNames ?? [row.dataName, ...row.aliases ?? []]).map(normalize));
+  const names = new Set(
+    [row.dataName, ...rowAliases].map(normalize).filter((name) => !previousUnchanged || explicitSet.has(name) || !previousUnchanged.has(name))
+  );
+  if (names.size === 0) return;
+  const conflict = rows.find((other) => {
+    if (other.id === row.id || other.typeId !== row.typeId) return false;
+    const otherAliases = types2 ? declaredAliases(other, types2, rules) : other.aliases ?? [];
+    return [other.dataName, ...otherAliases].some((name) => names.has(normalize(name)));
+  });
   if (conflict) throw new Error(`\u540D\u79F0\u6216\u522B\u540D\u4E0E\u540C\u8868\u6761\u76EE\u300C${conflict.dataName}\u300D\u51B2\u7A81\uFF0C\u8BF7\u4F7F\u7528\u53EF\u533A\u5206\u7684\u540D\u79F0\uFF1B\u4E0D\u4F1A\u81EA\u52A8\u5408\u5E76\u3002`);
 }
 function applyOperationsToEntries(entries, catalog, operations, sourceBase) {
@@ -37299,7 +37363,7 @@ function applyOperationsToEntries(entries, catalog, operations, sourceBase) {
         createdAt: now,
         updatedAt: now
       };
-      validateAliases(identityRows, row);
+      validateAliases(identityRows, row, catalog.types);
       row.enabled = type.enabled && currentFact(row.continuity);
       rows.push(row);
       entries.push(rowEntry(type, row));
@@ -37340,7 +37404,16 @@ function applyOperationsToEntries(entries, catalog, operations, sourceBase) {
       revision: current.revision + 1,
       updatedAt: now
     };
-    validateAliases(identityRows, updated);
+    validateAliases(
+      identityRows,
+      updated,
+      catalog.types,
+      current,
+      [
+        ...operation.changes.dataName !== void 0 ? [operation.changes.dataName] : [],
+        ...operation.changes.aliases ?? []
+      ]
+    );
     updated.enabled = type.enabled && currentFact(updated.continuity);
     rows[rowIndex] = updated;
     applyRowToEntry(entry, type, updated);
@@ -37463,15 +37536,17 @@ var WorldbookMemoryStore = class {
       if (!uniqueDataName(state.rows, typeId, input2.dataName, rowId)) {
         throw new Error("Data names must be unique within a memory type.");
       }
-      const existing = state.rows.find((row) => row.id === rowId);
+      const existing = rowId ? state.rows.find((row) => row.id === rowId) : void 0;
+      if (existing && existing.typeId !== typeId) throw new Error("\u6761\u76EE\u6240\u5C5E\u8868\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u65B0\u7F16\u8F91\u3002");
       if (expectedRevision !== void 0 && existing?.revision !== expectedRevision) throw new Error("\u6761\u76EE\u5DF2\u88AB\u4FEE\u6539\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u65B0\u7F16\u8F91\u3002");
+      const values = validateMemoryValues(type.columns, input2.values);
       validateAliases(state.rows, {
         id: rowId ?? "",
         typeId,
         dataName: input2.dataName,
-        aliases: input2.aliases ?? existing?.aliases
-      });
-      const values = validateMemoryValues(type.columns, input2.values);
+        aliases: input2.aliases ?? existing?.aliases,
+        values
+      }, state.catalog.types, existing);
       const now = (/* @__PURE__ */ new Date()).toISOString();
       if (!rowId) {
         const row = {
@@ -37501,10 +37576,14 @@ var WorldbookMemoryStore = class {
       await requiredHelper2().updateWorldbookWith(worldbookName, (entries2) => {
         const before = structuredClone(entries2.filter((entry2) => entry2.extra?.echoes?.kind === "row"));
         const entry = entries2.find((candidate) => {
-          const metadata3 = echoesMetadata(candidate);
-          return metadata3?.kind === "row" && metadata3.rowId === rowId;
+          const metadata4 = echoesMetadata(candidate);
+          return metadata4?.kind === "row" && metadata4.rowId === rowId;
         });
         if (!entry) throw new Error("Memory row not found.");
+        const metadata3 = echoesMetadata(entry);
+        if (!metadata3 || metadata3.kind !== "row" || metadata3.typeId !== typeId) {
+          throw new Error("\u6761\u76EE\u6240\u5C5E\u8868\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u65B0\u7F16\u8F91\u3002");
+        }
         const current = rowFromEntry(entry, type);
         if (expectedRevision !== void 0 && current.revision !== expectedRevision) throw new Error("\u6761\u76EE\u5DF2\u88AB\u4FEE\u6539\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u65B0\u7F16\u8F91\u3002");
         saved = {
@@ -37553,7 +37632,7 @@ var WorldbookMemoryStore = class {
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
       };
       const targetRows = entries.filter((item) => item.extra?.echoes?.kind === "row" && item.extra.echoes.typeId === targetType.id).map((item) => rowFromEntry(item, targetType));
-      validateAliases(targetRows, row);
+      validateAliases(targetRows, row, catalog.types);
       applyRowToEntry(entry, targetType, row);
     });
   }
@@ -38108,7 +38187,7 @@ function duplicateDataName(rows, typeId, dataName, exceptRowId) {
     (row) => row.typeId === typeId && row.id !== exceptRowId && row.dataName.trim().toLocaleLowerCase() === normalized
   );
 }
-function validateOperation(operation, types2, rows, messageIds, initialRows, identityRows = rows) {
+function validateOperation(operation, types2, rows, messageIds, initialRows, nextPendingId, identityRows = rows) {
   const type = types2.get(operation.typeId);
   if (!type) throw new Error(`Operation references an unavailable type: ${operation.typeId}`);
   if (operation.action === "add") {
@@ -38119,7 +38198,7 @@ function validateOperation(operation, types2, rows, messageIds, initialRows, ide
     rows.push({
       ...operation.aliases ? { aliases: operation.aliases } : {},
       ...operation.continuity ? { continuity: operation.continuity } : {},
-      id: `pending_${rows.length}`,
+      id: nextPendingId(),
       typeId: type.id,
       dataName: operation.dataName,
       keywords: operation.keywords,
@@ -38181,8 +38260,17 @@ function parseExtractionOperation(value) {
   };
 }
 async function evaluateExtractionOperations(rawOperations, options) {
+  options.signal?.throwIfAborted();
   const types2 = new Map(options.types.map((type) => [type.id, type]));
   const simulatedRows = structuredClone(options.rows);
+  const usedIds = new Set(options.rows.map((row) => row.id));
+  let pendingCounter = 0;
+  const nextPendingId = () => {
+    while (usedIds.has(`pending_${pendingCounter}`)) pendingCounter += 1;
+    const id = `pending_${pendingCounter++}`;
+    usedIds.add(id);
+    return id;
+  };
   const rowReferences = extractionRowReferences(options.rows);
   const aliasIndex = { ...options.aliasIndex };
   const indexedRows = new Map(simulatedRows.map((row) => [row.id, row]));
@@ -38204,6 +38292,7 @@ async function evaluateExtractionOperations(rawOperations, options) {
     return allowedPool.some((row) => row.id === operation.rowId && row.typeId === operation.typeId) ? [operation.rowId] : [];
   }) : []);
   for (const [index, { candidate, operation, reason: parseReason }] of proposed.entries()) {
+    options.signal?.throwIfAborted();
     if (!operation) {
       const reason = parseReason ?? "Invalid extraction operation.";
       rejectedOperations.push({ operation: candidate, reason });
@@ -38220,6 +38309,12 @@ async function evaluateExtractionOperations(rawOperations, options) {
     options.signal?.throwIfAborted();
     const manual = options.manualIndexes?.has(index) === true;
     try {
+      const targetType = types2.get(operation.typeId);
+      const existingRow = operation.action !== "add" ? simulatedRows.find((row) => row.id === operation.rowId) : void 0;
+      const nextStatus = operation.action === "add" ? operation.status : operation.action === "update" ? operation.changes.status : void 0;
+      if (!manual && nextStatus === "permanent" && targetType && targetType.defaultStatus !== "permanent" && existingRow?.status !== "permanent") {
+        throw new Error(`\u81EA\u52A8\u63D0\u53D6\u4E0D\u5141\u8BB8\u5728\u975E\u5E38\u9A7B\u8868\u201C${targetType.name}\u201D\u4E0A\u5C06\u6761\u76EE\u72B6\u6001\u8BBE\u4E3A permanent\uFF1B\u8BF7\u6539\u7528 ${targetType.defaultStatus} \u6216\u624B\u52A8\u4FEE\u6539\u3002`);
+      }
       const attributes = operation.action === "add" ? operation.continuity : operation.action === "update" ? operation.changes.continuity : void 0;
       if (attributes && !options.extractAttributes && !manual) throw new Error("\u65F6\u95F4\u4E0E\u8BA4\u77E5\u5C5E\u6027\u63D0\u53D6\u672A\u542F\u7528\u3002");
       if (operation.action !== "add" && !manual && options.contextPolicy?.enabled && !selectedIds.has(operation.rowId)) {
@@ -38238,8 +38333,43 @@ async function evaluateExtractionOperations(rawOperations, options) {
         const detailNote = !manual && options.contextPolicy?.enabled && !selectedIds.has(nameCollision.id) ? "\uFF0C\u4E14\u8BE5\u6761\u76EE\u672A\u5165\u9009\u672C\u6279\u5199\u8868\u8BE6\u60C5" : "";
         throw new Error(`\u540D\u79F0\u6216\u5DF2\u58F0\u660E\u522B\u540D\u5DF2\u5B58\u5728\uFF1A${name}\u3002\u8BF7\u6838\u5BF9\u8EAB\u4EFD\uFF0C\u672A\u81EA\u52A8\u5408\u5E76\u5B9E\u4F53\uFF08\u51B2\u7A81\u6761\u76EE\uFF1A\u201C${nameCollision.dataName}\u201D${detailNote}\uFF09\u3002`);
       }
-      const aliases = operation.action === "add" ? operation.aliases : operation.action === "update" ? operation.changes.aliases : void 0;
-      const aliasCollision = aliases?.map((alias) => extractionNameCollision(
+      const aliasesToCheck = (() => {
+        if (operation.action === "add") {
+          const preview2 = {
+            ...operation.aliases ? { aliases: operation.aliases } : {},
+            id: "",
+            typeId: operation.typeId,
+            dataName: operation.dataName,
+            keywords: operation.keywords,
+            status: operation.status,
+            values: operation.values,
+            enabled: true,
+            source: { kind: "extraction", messageIds: [] },
+            revision: 1,
+            createdAt: "",
+            updatedAt: ""
+          };
+          return declaredAliases(preview2, options.types, options.businessRegex);
+        }
+        if (operation.action === "update") {
+          if (!existingRow) return operation.changes.aliases ?? [];
+          const previousSet = new Set(
+            declaredAliases(existingRow, options.types, options.businessRegex).map((item) => item.trim().toLocaleLowerCase())
+          );
+          const mergedPreview = {
+            ...existingRow,
+            ...operation.changes.aliases ? { aliases: operation.changes.aliases } : {},
+            values: { ...existingRow.values, ...operation.changes.values ?? {} }
+          };
+          const explicitSet = new Set((operation.changes.aliases ?? []).map((item) => item.trim().toLocaleLowerCase()));
+          return declaredAliases(mergedPreview, options.types, options.businessRegex).filter((alias) => {
+            const normalized = alias.trim().toLocaleLowerCase();
+            return explicitSet.has(normalized) || !previousSet.has(normalized);
+          });
+        }
+        return void 0;
+      })();
+      const aliasCollision = aliasesToCheck?.map((alias) => extractionNameCollision(
         identityRows,
         options.types,
         operation.typeId,
@@ -38250,7 +38380,7 @@ async function evaluateExtractionOperations(rawOperations, options) {
       if (aliasCollision) {
         throw new Error(`\u522B\u540D\u4E0E\u5DF2\u6709\u5B9E\u4F53\u51B2\u7A81\uFF0C\u8BF7\u4EBA\u5DE5\u6838\u5BF9\uFF0C\u672A\u81EA\u52A8\u5408\u5E76\uFF08\u51B2\u7A81\u6761\u76EE\uFF1A\u201C${aliasCollision.dataName}\u201D\uFF09\u3002`);
       }
-      validateOperation(operation, types2, simulatedRows, options.messageIds, options.rows, identityRows);
+      validateOperation(operation, types2, simulatedRows, options.messageIds, options.rows, nextPendingId, identityRows);
       operations.push(operation);
       reviewItems.push({ index, state: "valid", operation });
     } catch (error62) {
@@ -38324,6 +38454,22 @@ var ExtractionCoordinator = class {
     const review = this.reviews.get(chatId);
     return review ? structuredClone(review) : null;
   }
+  reviewCounts(chatId = SillyTavern.getContext().chatId ?? "") {
+    const review = this.reviews.get(chatId);
+    if (!review) return null;
+    const items = review.result.reviewItems;
+    let valid = 0;
+    for (const item of items) if (item.state === "valid") valid += 1;
+    return { total: items.length, valid, rejected: items.length - valid };
+  }
+  setReviewSelection(selectedIndexes, chatId = SillyTavern.getContext().chatId ?? "") {
+    const review = this.reviews.get(chatId);
+    if (!review) return;
+    const validIndexes = new Set(
+      review.result.reviewItems.filter((item) => item.state === "valid").map((item) => item.index)
+    );
+    review.selectedIndexes = [...new Set(selectedIndexes.filter((index) => validIndexes.has(index)))].sort((left, right) => left - right);
+  }
   trace(chatId = SillyTavern.getContext().chatId ?? "") {
     const trace = this.traces.get(chatId);
     return trace ? structuredClone(trace) : null;
@@ -38339,6 +38485,9 @@ var ExtractionCoordinator = class {
   }
   runManual() {
     const chatId = SillyTavern.getContext().chatId ?? "";
+    if (chatId && this.reviews.has(chatId)) {
+      return Promise.reject(new Error("\u8BF7\u5148\u63D0\u4EA4\u6216\u91CD\u8BD5\u5F53\u524D\u5F85\u5BA1\u6838\u6279\u6B21\u3002"));
+    }
     if (chatId) this.pauses.delete(chatId);
     return this.start("manual", true);
   }
@@ -38348,12 +38497,14 @@ var ExtractionCoordinator = class {
     if (this.isRunning(chatId)) throw new Error("\u8BF7\u5148\u505C\u6B62\u6B63\u5728\u8FD0\u884C\u7684\u7ED3\u6784\u5316\u4EFB\u52A1\u3002");
     if (this.reviews.has(chatId)) throw new Error("\u8BF7\u5148\u63D0\u4EA4\u6216\u91CD\u8BD5\u5F53\u524D\u5F85\u5BA1\u6838\u6279\u6B21\u3002");
     if (isChatReset(chatId)) return;
+    const clonedOptions = structuredClone(options);
+    const source = cleaningSource(clonedOptions);
     const cleaning = {
-      options: structuredClone(options),
-      worldbookName: window.TavernHelper?.getChatWorldbookName("current") ?? null
+      options: clonedOptions,
+      worldbookName: window.TavernHelper?.getChatWorldbookName("current") ?? null,
+      source
     };
     this.cleaningRetries.set(chatId, cleaning);
-    cleaning.source = cleaningSource(cleaning.options);
     this.pauses.delete(chatId);
     return this.start("cleaning", true, { expectedChatId: chatId });
   }
@@ -38470,6 +38621,16 @@ var ExtractionCoordinator = class {
     }
     await this.verifyCurrentMessages(review.prepared);
     if (review.prepared.batch.mode === "cleaning") this.verifyCleaningRetry(chatId, this.cleaningRetries.get(chatId));
+    const currentState = await this.store.load();
+    if (!currentState || currentState.worldbookName !== review.worldbookName || currentState.catalog.chatId !== chatId) {
+      throw new Error("\u5F53\u524D\u4E16\u754C\u4E66\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u9875\u9762\u540E\u91CD\u65B0\u5904\u7406\u5F85\u5BA1\u6838\u6279\u6B21\u3002");
+    }
+    const enabledTypes = currentState.catalog.types.filter((type) => type.enabled);
+    const enabledTypeIds = new Set(enabledTypes.map((type) => type.id));
+    const enabledRows = currentState.rows.filter((row) => enabledTypeIds.has(row.typeId));
+    if (await structuredExtractionContextHash(enabledTypes, enabledRows) !== review.prepared.batch.contextHash) {
+      throw new Error("\u5F85\u5BA1\u6838\u671F\u95F4\u7ED3\u6784\u5316\u8BB0\u5FC6\u8868\u6216\u6761\u76EE\u5DF2\u88AB\u4FEE\u6539\uFF0C\u5F53\u524D\u6279\u6B21\u5DF2\u65E0\u6CD5\u76F4\u63A5\u63D0\u4EA4\uFF1B\u8BF7\u91CD\u65B0\u8BF7\u6C42\u63D0\u53D6\u3002");
+    }
     const request = review.prepared.request;
     const rawOperations = review.result.reviewItems.map((item, idx) => idx === index ? parsedJson : structuredClone(item.operation));
     const manualIndexes = /* @__PURE__ */ new Set([...review.manualIndexes ?? [], index]);
@@ -38486,6 +38647,7 @@ var ExtractionCoordinator = class {
       messageIds: request.messages.map((message) => message.id),
       extractAttributes: request.extractAttributes,
       contextPolicy: request.contextPolicy,
+      businessRegex: request.businessRegex,
       aliasIndex,
       computeAliases: (changedRows) => runBusinessTask({
         task: "aliases",
@@ -38493,6 +38655,9 @@ var ExtractionCoordinator = class {
       }),
       manualIndexes
     });
+    if (this.reviews.get(chatId) !== review) {
+      throw new Error("\u5F85\u5BA1\u6838\u6279\u6B21\u5DF2\u66F4\u65B0\u6216\u7ED3\u675F\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u7F16\u8F91\u3002");
+    }
     const updatedItem = evaluated.reviewItems[index];
     if (!updatedItem || updatedItem.state !== "valid") {
       throw new Error(updatedItem?.reason ?? "\u4FEE\u6539\u540E\u7684\u64CD\u4F5C\u672A\u901A\u8FC7\u6821\u9A8C\u3002");
@@ -38513,11 +38678,14 @@ var ExtractionCoordinator = class {
     };
     this.reviews.set(chatId, nextReview);
     const rejectedCount = evaluated.reviewItems.filter((item) => item.state === "rejected").length;
+    const nextMessage = review.prepared.batch.mode !== "cleaning" && rejectedCount === 0 ? "\u65E0\u6548\u64CD\u4F5C\u5DF2\u4FEE\u6B63\uFF0C\u7B49\u5F85\u63D0\u4EA4\u5BA1\u6838\u7ED3\u679C\u3002" : void 0;
+    if (nextMessage && this.pauses.has(chatId)) this.pauses.set(chatId, nextMessage);
     const trace = this.traces.get(chatId);
     if (trace) {
       this.traces.set(chatId, {
         ...trace,
-        rejected: rejectedCount
+        rejected: rejectedCount,
+        ...nextMessage ? { message: nextMessage } : {}
       });
     }
     this.emit(true);
@@ -38563,7 +38731,9 @@ var ExtractionCoordinator = class {
       message: "\u4EBA\u5DE5\u5BA1\u6838\u5DF2\u63D0\u4EA4\uFF0C\u672A\u9009\u62E9\u53CA\u65E0\u6548\u64CD\u4F5C\u5DF2\u660E\u786E\u8DF3\u8FC7\u3002"
     });
     this.emit(true);
-    if (review.prepared.batch.mode === "auto") void this.runAutomatic();
+    if (review.prepared.batch.mode === "auto" && SillyTavern.getContext().chatId === chatId) {
+      void this.runAutomatic();
+    }
     return summary;
   }
   async setAutomationEnabled(enabled) {
@@ -38571,7 +38741,7 @@ var ExtractionCoordinator = class {
     const stopping = !enabled && chatId && this.activeModes.get(chatId) === "auto" ? this.stopCurrent() : void 0;
     await this.store.setAutomationEnabled(enabled);
     await stopping;
-    if (enabled && chatId) {
+    if (enabled && chatId && SillyTavern.getContext().chatId === chatId) {
       this.pauses.delete(chatId);
       void this.runAutomatic();
     }
@@ -38725,14 +38895,22 @@ var ExtractionCoordinator = class {
       guard();
       const accepted = (reused ? Promise.resolve(reused) : echoesApi.startExtraction(frozen)).then(async (initial2) => {
         assertJobIdentity(initial2, "extraction");
+        const cancelLate = () => {
+          void echoesApi.cancelJob(initial2.id).catch((error62) => console.error("[Echoes] Failed to cancel late structured-memory job.", error62));
+        };
+        if (signal.aborted) {
+          cancelLate();
+          return initial2;
+        }
         await rememberActiveJob("extraction", chatId, identity, initial2.id);
         if (signal.aborted) {
-          void echoesApi.cancelJob(initial2.id).catch((error62) => console.error("[Echoes] Failed to cancel late structured-memory job.", error62));
-        } else {
-          this.activeJobIds.set(chatId, initial2.id);
-          this.rememberedModes.set(chatId, prepared2.batch.mode);
-          if (prepared2.batch.mode !== "cleaning") this.cleaningRetries.delete(chatId);
+          await forgetActiveJob("extraction", chatId, identity, initial2.id);
+          cancelLate();
+          return initial2;
         }
+        this.activeJobIds.set(chatId, initial2.id);
+        this.rememberedModes.set(chatId, prepared2.batch.mode);
+        if (prepared2.batch.mode !== "cleaning") this.cleaningRetries.delete(chatId);
         return initial2;
       });
       const initial = await abortable2(accepted, signal);
@@ -38829,8 +39007,9 @@ var ExtractionCoordinator = class {
         return "review";
       }
       signal.throwIfAborted();
+      guard();
       await this.verifyCurrentMessages(prepared2);
-      if (reused) guard();
+      guard();
       const summary = await this.store.commitExtractionBatch({
         worldbookName: state.worldbookName,
         chatId: prepared2.request.chatId,
@@ -38862,7 +39041,9 @@ var ExtractionCoordinator = class {
   }
   async verifyCurrentMessages(prepared2) {
     const messages2 = currentBatchMessages(prepared2);
-    if (messages2 === null) return;
+    if (messages2 === null) {
+      throw new Error("\u5F53\u524D\u5DF2\u5207\u6362\u5230\u5176\u4ED6\u804A\u5929\uFF0C\u65E0\u6CD5\u6838\u9A8C\u539F\u6279\u6B21\u6D88\u606F\uFF1B\u672A\u63D0\u4EA4\u7ED3\u6784\u5316\u8BB0\u5FC6\u7ED3\u679C\u3002");
+    }
     if (messages2.length !== prepared2.batch.messageIds.length || await structuredExtractionMessageHash(messages2) !== prepared2.batch.sourceHash) {
       throw new Error("\u672A\u63D0\u4EA4\u6279\u6B21\u7684\u804A\u5929\u6D88\u606F\u5728\u4EFB\u52A1\u671F\u95F4\u53D1\u751F\u53D8\u5316\uFF0C\u7ED3\u679C\u5DF2\u4E22\u5F03\u3002");
     }
@@ -42966,13 +43147,13 @@ function attentionItems(summary) {
   const chatId = SillyTavern.getContext().chatId ?? "";
   const items = [];
   if (chatId) {
-    const review = extractionCoordinator.review(chatId);
-    if (review) {
-      const valid = review.result.reviewItems.filter((item) => item.state === "valid").length;
-      items.push({ route: "structured/extraction", tone: "warning", text: `\u7ED3\u6784\u5316\u63D0\u53D6\u6709 ${valid} \u6761\u64CD\u4F5C\u5F85\u5BA1\u6838`, action: "\u53BB\u5BA1\u6838" });
+    const counts = extractionCoordinator.reviewCounts(chatId);
+    if (counts) {
+      const text = counts.rejected > 0 ? `\u7ED3\u6784\u5316\u63D0\u53D6\u6709 ${counts.total} \u6761\u64CD\u4F5C\u5F85\u5BA1\u6838\uFF08${counts.rejected} \u6761\u5F85\u4FEE\u6B63\uFF09` : `\u7ED3\u6784\u5316\u63D0\u53D6\u6709 ${counts.valid} \u6761\u64CD\u4F5C\u5F85\u5BA1\u6838`;
+      items.push({ route: "structured/extraction", tone: "warning", text, action: "\u53BB\u5BA1\u6838" });
     }
     const trace = extractionCoordinator.trace(chatId);
-    if (!review && (trace?.state === "failed" || trace?.state === "blocked"))
+    if (!counts && (trace?.state === "failed" || trace?.state === "blocked"))
       items.push({ route: "structured/extraction", tone: "danger", text: `\u6700\u8FD1\u4E00\u6B21\u7ED3\u6784\u5316\u63D0\u53D6\u672A\u5B8C\u6210\uFF1A${trace.message ?? trace.state}`, action: "\u67E5\u770B" });
     if (summary.supplementDraft())
       items.push({ route: "summary/coverage", tone: "warning", text: "\u603B\u7ED3\u8865\u5168\u6709\u5F85\u5BA1\u6838\u7684\u5019\u9009", action: "\u53BB\u5BA1\u6838" });
@@ -44627,6 +44808,7 @@ async function historyPage(ctx) {
 init_settings();
 
 // src/extension/ui/pages/structured/review.ts
+init_settings();
 var ACTION = { add: ["\u65B0\u589E", "success"], update: ["\u66F4\u65B0", "accent"], delete: ["\u5220\u9664", "danger"] };
 function operationDetail(operation, types2, previous) {
   const type = types2.find((item) => item.id === operation?.typeId);
@@ -44650,10 +44832,11 @@ function editReferenceInfo(operation, types2, rows) {
   const currentTypeId = typeof operation?.typeId === "string" ? operation.typeId : "";
   const orderedTypes = [...types2].sort((left, right) => left.id === currentTypeId ? -1 : right.id === currentTypeId ? 1 : 0);
   const candidateName = typeof operation?.dataName === "string" ? operation.dataName.trim().toLocaleLowerCase() : typeof operation?.changes?.dataName === "string" ? operation.changes.dataName.trim().toLocaleLowerCase() : "";
+  const rules = getSettings().businessRegex;
   const matchingRows = rows.filter((row) => {
     if (operation?.rowId && (row.id === operation.rowId || refById.get(row.id) === operation.rowId)) return true;
     if (!candidateName || currentTypeId && row.typeId !== currentTypeId) return false;
-    return [row.dataName, ...row.aliases ?? []].some((name) => name.trim().toLocaleLowerCase() === candidateName);
+    return [row.dataName, ...declaredAliases(row, types2, rules)].some((name) => name.trim().toLocaleLowerCase() === candidateName);
   });
   return h(
     "details",
@@ -44696,16 +44879,20 @@ function reviewCard(ctx, review, types2, rows) {
   };
   updateCount();
   const cleaning = review.prepared.batch.mode === "cleaning";
+  const syncSelection = () => {
+    extractionCoordinator.setReviewSelection([...selected], review.chatId);
+    updateCount();
+  };
   const setAll = (value) => {
     selected.clear();
     if (value) {
       for (const item of items) if (item.state === "valid") selected.add(item.index);
     }
     for (const input2 of body.querySelectorAll("input.ec-check:not(:disabled)")) input2.checked = value;
-    updateCount();
+    syncSelection();
   };
   const openEditor = (item) => {
-    const initialText = typeof item.operation === "string" ? item.operation : JSON.stringify(item.operation, null, 2);
+    const initialText = typeof item.operation === "string" ? item.operation : JSON.stringify(item.operation ?? {}, null, 2);
     const editor = form([{
       key: "json",
       label: "\u64CD\u4F5C JSON",
@@ -44743,7 +44930,7 @@ function reviewCard(ctx, review, types2, rows) {
         selected.has(item.index),
         (value) => {
           value ? selected.add(item.index) : selected.delete(item.index);
-          updateCount();
+          syncSelection();
         },
         item.state !== "valid"
       ) },
@@ -44785,10 +44972,17 @@ function reviewCard(ctx, review, types2, rows) {
       button("\u5168\u4E0D\u9009", () => setAll(false), { variant: "ghost", small: true }),
       button("\u91CD\u65B0\u8BF7\u6C42", async () => {
         if (!await confirmAction({ title: "\u653E\u5F03\u8FD9\u6279\u7ED3\u679C\u5E76\u91CD\u65B0\u8BF7\u6C42\uFF1F", message: "\u4F1A\u518D\u6B21\u8C03\u7528\u63D0\u53D6\u7AEF\u70B9\u3002", cost: true, confirmLabel: "\u91CD\u65B0\u8BF7\u6C42" })) return;
-        await ctx.run("\u91CD\u8BD5\u7ED3\u6784\u5316\u63D0\u53D6", () => extractionCoordinator.retryCurrent(), () => extractionCoordinator.stopCurrent());
+        ctx.guard();
+        await ctx.run("\u91CD\u8BD5\u7ED3\u6784\u5316\u63D0\u53D6", () => extractionCoordinator.retryCurrent({ expectedChatId: review.chatId }), () => extractionCoordinator.stopCurrent());
         await ctx.refresh();
       }, { small: true, icon: "rotate" }),
       button("\u63D0\u4EA4\u9009\u4E2D\u64CD\u4F5C", async () => {
+        ctx.guard();
+        if (!cleaning && selected.size === 0 && !await confirmAction({
+          title: "\u4E0D\u5199\u5165\u4EFB\u4F55\u64CD\u4F5C\u5E76\u63A8\u8FDB\u68C0\u67E5\u70B9\uFF1F",
+          message: "\u5F53\u524D\u672A\u52FE\u9009\u4EFB\u4F55\u6709\u6548\u64CD\u4F5C\uFF1B\u63D0\u4EA4\u540E\u5C06\u8DF3\u8FC7\u672C\u6279\u6D88\u606F\uFF0C\u5E76\u628A\u7ED3\u6784\u5316\u63D0\u53D6\u68C0\u67E5\u70B9\u63A8\u8FDB\u5230\u672C\u6279\u672B\u5C3E\u3002",
+          confirmLabel: "\u8DF3\u8FC7\u5E76\u63A8\u8FDB\u68C0\u67E5\u70B9"
+        })) return;
         ctx.guard();
         const summary = await extractionCoordinator.submitReview([...selected]);
         toast(`\u5DF2\u5199\u5165\uFF1A\u65B0\u589E ${summary.added}\u3001\u66F4\u65B0 ${summary.updated}\u3001\u5220\u9664 ${summary.deleted}\u3002`, "success");
