@@ -20027,13 +20027,13 @@ function parseProviderJsonObject(raw, label, requiredKey, rules = {}) {
   };
   while (start >= 0) {
     if (keyToken && found > 0 && cleaned.indexOf(keyToken, start) < 0) break;
-    if (++attempts > MAX_CANDIDATES) throw new Error("\u6A21\u578B\u54CD\u5E94 JSON \u5019\u9009\u5BF9\u8C61\u8D85\u8FC7 256 \u4E2A\u3002");
+    if (++attempts > MAX_CANDIDATES) break;
     const end = ends.get(start);
     const slice = end === void 0 ? void 0 : cleaned.slice(start, end);
     let nextEnd = end;
     let candidate = slice !== void 0 ? parse3(slice) : void 0;
     if (!candidate && (!keyToken || cleaned.indexOf(keyToken, start) >= 0)) {
-      if (++repairs > MAX_REPAIRS) throw new Error("\u6A21\u578B\u54CD\u5E94 JSON \u4FEE\u590D\u6B21\u6570\u8D85\u8FC7 16 \u6B21\u3002");
+      if (++repairs > MAX_REPAIRS) break;
       const repaired = lenientObject(cleaned, start, budget);
       if (repaired) {
         candidate = parse3(repaired.text);

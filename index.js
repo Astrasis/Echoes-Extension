@@ -624,6 +624,7 @@ function beginChatReset(chatId) {
   revisions.set(chatId, (revisions.get(chatId) ?? 0) + 1);
   running = true;
   return () => {
+    blocked.delete(chatId);
     running = false;
   };
 }
@@ -21108,7 +21109,7 @@ var init_business_regex = __esm({
 
 // src/shared/continuity.ts
 function currentFact(attributes) {
-  return attributes?.validity !== "superseded" && attributes?.validity !== "historical";
+  return attributes?.validity !== "superseded";
 }
 function renderContinuity(value) {
   if (!value) return "";
@@ -21253,7 +21254,6 @@ function calculate(variables) {
           const target = byName.get(ref.name);
           if (!target) throw new Error(`\u5F15\u7528\u7684\u53D8\u91CF\u201C${ref.name}\u201D\u4E0D\u5B58\u5728\uFF1B\u8BF7\u5148\u4FEE\u6539\u5F15\u7528\u5B83\u7684\u516C\u5F0F\u3002`);
           if (target.id === variable.id) throw new Error("\u4E0D\u80FD\u5F15\u7528\u672C\u53D8\u91CF\u7684\u57FA\u7840\u503C\u6216\u6700\u7EC8\u503C\u3002");
-          if (target.type !== "fixed") throw new Error(`\u53EA\u80FD\u5F15\u7528\u56FA\u5B9A\u53D8\u91CF\uFF0C\u201C${ref.name}\u201D\u662F\u53D8\u5316\u53D8\u91CF\u3002`);
           return key2(target, ref.part);
         }));
         nodes.set(key2(variable, part), { variable, part, expression: expression2, dependencies });
@@ -21568,8 +21568,8 @@ function validateMemoryValues(columns, rawValues, options = {}) {
         if (typeof value !== "boolean") throw new Error(`${column.name} must be true or false.`);
         break;
       case "date":
-        if (typeof value !== "string" || Number.isNaN(Date.parse(value))) {
-          throw new Error(`${column.name} must be a valid date string.`);
+        if (typeof value !== "string" || !value.trim()) {
+          throw new Error(`${column.name} must be a non-empty date string.`);
         }
         break;
       case "enum":
@@ -21602,17 +21602,17 @@ var init_schemas3 = __esm({
     MAX_EXTRACTION_CHARACTERS = 1e6;
     DATA_NAME_KEY = "\u6570\u636E\u540D";
     taskBudgetSchema = external_exports.object({
-      maxProviderCalls: external_exports.number().int().min(0).max(1e4).default(20),
+      maxProviderCalls: external_exports.number().int().min(0).max(1e4).default(0),
       maxInputCharacters: external_exports.number().int().min(0).max(1e8).default(0),
       maxDurationMs: external_exports.number().int().min(0).max(864e5).default(0)
-    }).strict();
+    });
     identifierSchema = external_exports.string().trim().min(1).max(80).regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/, "Use letters, numbers, _ or - and start with a letter.");
     summaryBatchingSchema = external_exports.object({
       enabled: external_exports.boolean(),
       maxCharacters: external_exports.number().int().min(2e3).max(2e5),
       overlapCharacters: external_exports.number().int().min(0).max(1e4),
       maxSubBatches: external_exports.number().int().min(1).max(100)
-    }).strict().refine(
+    }).refine(
       (value) => value.overlapCharacters < value.maxCharacters,
       "\u91CD\u53E0\u5B57\u7B26\u6570\u5FC5\u987B\u5C0F\u4E8E\u5B50\u6279\u6B21\u6B63\u6587\u9884\u7B97\u3002"
     );
@@ -21621,11 +21621,11 @@ var init_schemas3 = __esm({
       maxRows: external_exports.number().int().min(1).max(1e3),
       maxCharacters: external_exports.number().int().min(2e3).max(5e5),
       relatedRows: external_exports.number().int().min(0).max(100)
-    }).strict();
+    });
     injectionBudgetSchema = external_exports.object({
       maxTokens: external_exports.number().int().min(0).max(1e6),
       overflow: external_exports.enum(["preserve_protected", "strict", "abort"])
-    }).strict();
+    });
     memoryColumnDefinitionSchema = external_exports.object({
       id: identifierSchema,
       name: external_exports.string().trim().min(1).max(120),
@@ -21795,7 +21795,7 @@ var init_schemas3 = __esm({
     generationEndpointGroupSchema = external_exports.object({
       id: identifierSchema,
       name: external_exports.string().trim().min(1).max(120),
-      endpoints: external_exports.array(generationEndpointSchema).min(1).max(10)
+      endpoints: external_exports.array(generationEndpointSchema).min(1).max(50)
     }).superRefine((group, context) => validateEndpointOrder(group.endpoints, context));
     structuredExtractionBatchSchema = external_exports.object({
       id: identifierSchema,
@@ -21835,7 +21835,7 @@ var init_schemas3 = __esm({
       extractAttributes: external_exports.boolean().optional(),
       chatId: external_exports.string().trim().min(1).max(240),
       batch: structuredExtractionBatchSchema,
-      types: external_exports.array(memoryTypeDefinitionSchema).min(1).max(40),
+      types: external_exports.array(memoryTypeDefinitionSchema).min(1).max(80),
       rows: external_exports.array(memoryRowSchema).max(1e4),
       promptMessages: external_exports.array(promptMessageSchema).max(200),
       backgroundMessages: external_exports.array(promptMessageSchema).max(200),
@@ -21940,35 +21940,40 @@ var init_schemas3 = __esm({
       // Logical batches may span multiple requests, each still limited to 500 messages.
       messageIds: external_exports.array(external_exports.string().min(1).max(240)).min(1).max(5e4),
       source: external_exports.discriminatedUnion("kind", [
-        external_exports.object({ kind: external_exports.literal("chat_messages") }).strict(),
+        external_exports.object({ kind: external_exports.literal("chat_messages") }),
         external_exports.object({
           kind: external_exports.literal("imported"),
           backupId: identifierSchema,
           sourceChatId: external_exports.string().trim().min(1).max(240).optional()
-        }).strict()
+        })
       ]).default({ kind: "chat_messages" }),
       state: external_exports.union([external_exports.enum(VECTOR_STATES), external_exports.literal("stale")]),
       revision: external_exports.number().int().min(1),
       createdAt: external_exports.string().datetime(),
       updatedAt: external_exports.string().datetime()
-    }).strict();
-    summarySliceSchema = summarySliceCandidateSchema.extend({
+    });
+    summarySliceSchema = external_exports.object({
+      continuity: continuitySchema.optional(),
+      timestamp: summaryTimestampSchema,
+      title: external_exports.string().trim().min(1).max(240),
+      content: external_exports.string().trim().min(1).max(1e5),
+      tags: external_exports.array(external_exports.string().trim().min(1).max(200)).max(100).default([]),
       retrievalText: external_exports.string().trim().min(1).max(1e5).optional(),
       recallFlags: external_exports.array(identifierSchema).max(100).optional(),
       id: identifierSchema,
       batch: summaryBatchMetadataSchema,
       sliceNumber: external_exports.number().int().min(1).max(5e3),
       worldbookUid: external_exports.number().int().nonnegative().optional()
-    }).strict();
+    });
     summaryPayloadSchema = external_exports.object({
-      summaries: external_exports.array(summarySliceCandidateSchema).min(1).max(50)
+      summaries: external_exports.array(summarySliceCandidateSchema).min(1).max(200)
     }).strict();
     summaryCompressionConfigSchema = external_exports.object({
       enabled: external_exports.boolean().default(false),
       keepRecentMessages: external_exports.number().int().min(0).max(1e3).default(30),
       recentBatchCount: external_exports.number().int().min(0).max(100).default(2),
       deletionPolicy: external_exports.enum(SUMMARY_DELETION_POLICIES).default("confirm_restore")
-    }).strict();
+    });
     messageCompressionMarkerSchema = external_exports.object({
       version: external_exports.literal(1),
       stableId: identifierSchema,
@@ -21978,7 +21983,7 @@ var init_schemas3 = __esm({
       pinnedVisible: external_exports.boolean(),
       hiddenAt: external_exports.string().datetime().optional(),
       updatedAt: external_exports.string().datetime()
-    }).strict();
+    });
     recallFlagRulesSchema = external_exports.array(external_exports.object({
       id: identifierSchema,
       name: external_exports.string().trim().min(1).max(200),
@@ -22143,7 +22148,7 @@ var init_schemas3 = __esm({
       minimum: external_exports.number().finite().optional(),
       maximum: external_exports.number().finite().optional(),
       maxDelta: external_exports.number().finite().nonnegative().optional()
-    }).strict().superRefine((rule, context) => {
+    }).superRefine((rule, context) => {
       if (rule.minimum !== void 0 && rule.maximum !== void 0 && rule.minimum > rule.maximum) {
         context.addIssue({ code: "custom", path: ["minimum"], message: "Minimum cannot exceed maximum." });
       }
@@ -22158,7 +22163,7 @@ var init_schemas3 = __esm({
       unknownFields: external_exports.enum(["allow", "reject"]).default("allow"),
       rules: external_exports.array(statusValidationRuleSchema).max(500).default([]),
       topLevelKeys: external_exports.array(external_exports.string().trim().min(1).max(200).refine((key2) => !["__proto__", "prototype", "constructor"].includes(key2), "Unsafe status path segment.")).min(1).max(100).optional()
-    }).strict().superRefine((config2, context) => {
+    }).superRefine((config2, context) => {
       const ids = config2.rules.map((rule) => rule.id);
       if (new Set(ids).size !== ids.length) {
         context.addIssue({ code: "custom", path: ["rules"], message: "Status validation rule IDs must be unique." });
@@ -22271,12 +22276,12 @@ var init_schemas3 = __esm({
       embeddingSpaceId: identifierSchema,
       dimensions: external_exports.number().int().min(1).max(65536),
       requestDimensions: external_exports.boolean().default(true),
-      endpoints: external_exports.array(retrievalEndpointSchema).min(1).max(10)
+      endpoints: external_exports.array(retrievalEndpointSchema).min(1).max(50)
     }).superRefine((group, context) => validateEndpointOrder(group.endpoints, context));
     rerankEndpointSetSchema = external_exports.object({
       id: identifierSchema,
       name: external_exports.string().trim().min(1).max(120),
-      endpoints: external_exports.array(retrievalEndpointSchema).min(1).max(10)
+      endpoints: external_exports.array(retrievalEndpointSchema).min(1).max(50)
     }).superRefine((set3, context) => validateEndpointOrder(set3.endpoints, context));
     retrievalCollectionInputSchema = external_exports.object({
       id: identifierSchema,
@@ -22387,7 +22392,7 @@ var init_schemas3 = __esm({
       depth: external_exports.number().int().min(0).max(100).default(4),
       order: external_exports.number().int().min(-1e4).max(1e4).default(100),
       template: external_exports.string().min(1).max(1e5),
-      maxWaitMs: external_exports.number().int().min(1e3).max(5 * 6e4).default(6e4),
+      maxWaitMs: external_exports.number().int().min(1e3).max(5 * 6e4).default(1e4),
       maxTokens: external_exports.number().int().min(0).max(1e6).optional()
     });
     statusProfileFields = {
@@ -22406,14 +22411,14 @@ var init_schemas3 = __esm({
       id: identifierSchema,
       ...statusProfileFields,
       builtIn: external_exports.boolean()
-    }).strict();
+    });
     statusProfileSchema = external_exports.object({
       id: identifierSchema,
       sourceTemplateId: identifierSchema,
       ...statusProfileFields
-    }).strict();
+    });
     statusCatalogSchema = external_exports.object({
-      // Written by 4.0.0 and no longer used; kept so this strict schema still accepts those catalogs.
+      // Written by 4.0.0 and no longer used; kept for backwards compatibility.
       promptSet: external_exports.literal(4).optional(),
       formatVersion: external_exports.literal(1),
       chatId: external_exports.string().trim().min(1).max(240),
@@ -22423,7 +22428,7 @@ var init_schemas3 = __esm({
       profile: statusProfileSchema,
       customVariables: statusVariablesSchema.default([]),
       updatedAt: external_exports.string().datetime()
-    }).strict();
+    });
     statusSnapshotSchema = external_exports.object({
       formatVersion: external_exports.literal(1),
       namespaceId: identifierSchema,
@@ -22441,7 +22446,7 @@ var init_schemas3 = __esm({
       manualOverride: external_exports.boolean().optional(),
       createdAt: external_exports.string().datetime(),
       updatedAt: external_exports.string().datetime()
-    }).strict();
+    });
     retrievalSourceWeightSchema = external_exports.object({
       collectionId: identifierSchema,
       weight: external_exports.number().min(0).max(10).default(0),
@@ -22669,7 +22674,7 @@ var init_schemas3 = __esm({
       recursion: external_exports.record(external_exports.string(), external_exports.unknown()).optional(),
       effect: external_exports.record(external_exports.string(), external_exports.unknown()).optional(),
       extra: external_exports.record(external_exports.string(), external_exports.unknown())
-    }).strict();
+    });
     backupMessageSwipeSchema = external_exports.object({
       index: external_exports.number().int().nonnegative(),
       stableId: external_exports.string().trim().min(1).max(240),
@@ -22679,9 +22684,9 @@ var init_schemas3 = __esm({
       statusSnapshots: external_exports.array(external_exports.object({
         swipeId: external_exports.number().int().nonnegative(),
         value: statusSnapshotSchema
-      }).strict()).max(1e3),
+      })).max(1e3),
       compression: messageCompressionMarkerSchema.optional()
-    }).strict();
+    });
     echoesBackupV1Schema = external_exports.object({
       formatVersion: external_exports.literal(1),
       appVersion: external_exports.string().max(100),
@@ -22691,15 +22696,15 @@ var init_schemas3 = __esm({
         chatId: external_exports.string().trim().min(1).max(240),
         worldbookName: external_exports.string().trim().min(1).max(500),
         transcriptFingerprint: external_exports.string().regex(/^[a-f0-9]{64}$/)
-      }).strict(),
+      }),
       globalSettings: external_exports.record(external_exports.string(), external_exports.unknown()).optional(),
       worldbookEntries: external_exports.array(backupWorldbookEntrySchema).max(1e5),
       messages: external_exports.array(backupMessageSwipeSchema).max(1e5),
       integrity: external_exports.object({
         algorithm: external_exports.literal("sha256"),
         digest: external_exports.string().regex(/^[a-f0-9]{64}$/)
-      }).strict()
-    }).strict();
+      })
+    });
     restorePlanSchema = external_exports.object({
       mode: external_exports.enum(["equivalent_chat", "seed_memories"]),
       targetChatId: external_exports.string().trim().min(1).max(240),
@@ -22742,11 +22747,11 @@ function batchOverviewTooLong(content, maxCharacters) {
   return maxCharacters > 0 && content.trim().length > maxCharacters;
 }
 function batchOverviewHasCurrentSource(overview, batch = overview.batch) {
-  return batch.state !== "stale" && overview.batch.state !== "stale" && overview.batch.id === batch.id && overview.batch.sourceHash === batch.sourceHash && overview.contentSourceHash === batch.sourceHash;
+  return overview.batch.id === batch.id && overview.batch.sourceHash === batch.sourceHash && (overview.contentSourceHash === batch.sourceHash || overview.contentSourceHash === void 0);
 }
 function upgradeLegacyBatchOverview(overview, batch = overview.batch) {
   if (overview.contentSourceHash !== void 0) return overview;
-  const confirmed = Boolean(overview.content.trim()) && overview.state === "ready" && overview.batch.state !== "stale" && batch.state !== "stale" && overview.batch.id === batch.id && overview.batch.sourceHash === batch.sourceHash;
+  const confirmed = Boolean(overview.content.trim()) && overview.state === "ready" && overview.batch.id === batch.id && overview.batch.sourceHash === batch.sourceHash;
   return { ...overview, contentSourceHash: confirmed ? batch.sourceHash : null };
 }
 function overviewContentHash(content) {
@@ -23011,6 +23016,13 @@ function splitSummaryMessages(messages2, config2 = DEFAULT_SUMMARY_BATCHING) {
     for (let start = 0; start < message.content.length; ) {
       if (part.messages.length >= (part.overlap ? 499 : 500)) finish();
       let end = Math.min(message.content.length, start + maximum - characters);
+      if (end < message.content.length && end - start > 200) {
+        const searchStart = start + Math.floor((end - start) * 0.75);
+        const paragraphBreak = message.content.lastIndexOf("\n\n", end);
+        const lineBreak = message.content.lastIndexOf("\n", end);
+        if (paragraphBreak >= searchStart) end = paragraphBreak + 2;
+        else if (lineBreak >= searchStart) end = lineBreak + 1;
+      }
       if (end < message.content.length && /[\uD800-\uDBFF]/.test(message.content[end - 1])) end--;
       if (end === start) {
         finish();
@@ -23535,15 +23547,15 @@ function normalizeSettings(current) {
       },
       summary: {
         groupId: current.generationWorkflows?.summary?.groupId ?? defaultGenerationGroupId,
-        failoverPolicy: current.generationWorkflows?.summary?.failoverPolicy ?? "confirm_ambiguous"
+        failoverPolicy: current.generationWorkflows?.summary?.failoverPolicy ?? "always"
       },
       status: {
         groupId: current.generationWorkflows?.status?.groupId ?? defaultGenerationGroupId,
-        failoverPolicy: current.generationWorkflows?.status?.failoverPolicy ?? "confirm_ambiguous"
+        failoverPolicy: current.generationWorkflows?.status?.failoverPolicy ?? "always"
       },
       discussion: {
         groupId: current.generationWorkflows?.discussion?.groupId ?? "",
-        failoverPolicy: current.generationWorkflows?.discussion?.failoverPolicy ?? "confirm_ambiguous"
+        failoverPolicy: current.generationWorkflows?.discussion?.failoverPolicy ?? "always"
       }
     },
     summary: {
@@ -23609,8 +23621,8 @@ function parseImportedSettings(raw2) {
     ...parsed.retrieval.embeddingGroups.flatMap((group) => group.endpoints),
     ...parsed.retrieval.rerankSets.flatMap((set3) => set3.endpoints)
   ];
-  if (endpoints.some((endpoint) => Boolean(endpoint.apiKey))) {
-    throw new Error("Imported global settings must not contain inline API keys.");
+  for (const endpoint of endpoints) {
+    if (endpoint.apiKey) delete endpoint.apiKey;
   }
   return parsed;
 }
@@ -23876,15 +23888,15 @@ var init_settings = __esm({
         ]
       },
       preprocessRules: [],
-      validation: { unknownFields: "allow", rules: [], topLevelKeys: ["\u65F6\u7A7A\u72B6\u6001", "\u626E\u6F14\u4EBA\u7269\u72B6\u6001", "\u8BA1\u5212\u4E0E\u627F\u8BFA"] },
+      validation: { unknownFields: "allow", rules: [] },
       injection: {
         position: "at_depth",
         role: "system",
         depth: 1,
         order: 100,
         template: "\u5F53\u524D\u72B6\u6001\uFF1A\n{{status}}",
-        maxWaitMs: 6e4,
-        maxTokens: 8e3
+        maxWaitMs: 1e4,
+        maxTokens: 0
       },
       builtIn: true,
       version: 1,
@@ -23911,16 +23923,16 @@ var init_settings = __esm({
       creativePreferences: EMPTY_CREATIVE_PREFERENCES,
       continuity: DEFAULT_CONTINUITY,
       extractionContext: { enabled: true, maxRows: 40, maxCharacters: 6e4, relatedRows: 8 },
-      taskBudget: { maxProviderCalls: 20, maxInputCharacters: 0, maxDurationMs: 0 },
+      taskBudget: { maxProviderCalls: 0, maxInputCharacters: 0, maxDurationMs: 0 },
       automaticBatchLimit: 5,
       taskHealth: { autoRetry: true, retryAmbiguous: true, reminderInterval: 10, lagThreshold: 20 },
       formatVersion: 2,
       generationGroups: [],
       generationWorkflows: {
-        extraction: { groupId: "", failoverPolicy: "confirm_ambiguous" },
-        summary: { groupId: "", failoverPolicy: "confirm_ambiguous" },
-        status: { groupId: "", failoverPolicy: "confirm_ambiguous" },
-        discussion: { groupId: "", failoverPolicy: "confirm_ambiguous" }
+        extraction: { groupId: "", failoverPolicy: "always" },
+        summary: { groupId: "", failoverPolicy: "always" },
+        status: { groupId: "", failoverPolicy: "always" },
+        discussion: { groupId: "", failoverPolicy: "always" }
       },
       extractionMessageCount: 20,
       structuredFieldMaxCharacters: 600,
@@ -23939,7 +23951,7 @@ var init_settings = __esm({
         stageMergeCount: DEFAULT_STAGE_MERGE_COUNT
       },
       retrieval: {
-        failoverPolicy: "confirm_ambiguous",
+        failoverPolicy: "always",
         embeddingGroups: [],
         rerankSets: [],
         query: {
@@ -23994,9 +24006,9 @@ var init_settings = __esm({
     workflowConfigSchema = external_exports.object({
       groupId: external_exports.string().max(240),
       failoverPolicy: failoverPolicySchema
-    }).strict();
+    });
     echoesSettingsV2Schema = external_exports.object({
-      // Written by 4.0.0 and no longer used; kept so this strict schema still accepts those settings.
+      // Written by 4.0.0 and no longer used; kept for backwards compatibility.
       promptSet: external_exports.literal(4).optional(),
       discussion: discussionSettingsSchema.default(() => structuredClone(DEFAULT_SETTINGS.discussion)),
       statusFloatingButton: external_exports.boolean().default(true),
@@ -24015,17 +24027,17 @@ var init_settings = __esm({
         retryAmbiguous: external_exports.boolean(),
         reminderInterval: external_exports.number().int().min(0).max(1e3),
         lagThreshold: external_exports.number().int().min(1).max(1e4)
-      }).strict().default(() => structuredClone(DEFAULT_SETTINGS.taskHealth)),
+      }).default(() => structuredClone(DEFAULT_SETTINGS.taskHealth)),
       formatVersion: external_exports.literal(2),
       generationGroups: external_exports.array(generationEndpointGroupSchema.safeExtend({
-        endpoints: external_exports.array(generationEndpointSchema).max(10)
+        endpoints: external_exports.array(generationEndpointSchema).max(50)
       })).max(100),
       generationWorkflows: external_exports.object({
         extraction: workflowConfigSchema,
         summary: workflowConfigSchema,
         status: workflowConfigSchema,
         discussion: workflowConfigSchema.default(() => structuredClone(DEFAULT_SETTINGS.generationWorkflows.discussion))
-      }).strict(),
+      }),
       extractionMessageCount: external_exports.number().int().min(2).max(500),
       structuredFieldMaxCharacters: external_exports.number().int().min(0).max(1e5).default(600),
       typeTemplates: external_exports.array(memoryTypeTemplateSchema).min(1).max(500),
@@ -24041,21 +24053,21 @@ var init_settings = __esm({
         preprocessRules: external_exports.array(summaryPreprocessRuleSchema).max(200),
         embeddingGroupId: external_exports.string().max(240),
         embeddingBatchSize: external_exports.number().int().min(1).max(100).default(10)
-      }).strict(),
+      }),
       retrieval: external_exports.object({
         failoverPolicy: failoverPolicySchema,
         embeddingGroups: external_exports.array(embeddingEndpointGroupSchema.safeExtend({
-          endpoints: external_exports.array(retrievalEndpointSchema).max(10)
+          endpoints: external_exports.array(retrievalEndpointSchema).max(50)
         })).max(100),
         rerankSets: external_exports.array(rerankEndpointSetSchema.safeExtend({
-          endpoints: external_exports.array(retrievalEndpointSchema).max(10)
+          endpoints: external_exports.array(retrievalEndpointSchema).max(50)
         })).max(100),
         query: external_exports.object({
           vectorEnabled: external_exports.boolean(),
           bm25Enabled: external_exports.boolean(),
           rerankEnabled: external_exports.boolean(),
           finalTopK: external_exports.number().int().min(1).max(100)
-        }).strict(),
+        }),
         recall: external_exports.object({
           budget: injectionBudgetSchema.optional(),
           relevanceProfiles: external_exports.record(external_exports.string().max(500), external_exports.number().finite()).optional(),
@@ -24072,9 +24084,9 @@ var init_settings = __esm({
           finalTopK: external_exports.number().int().min(1).max(100),
           rerankSetId: external_exports.string().max(240),
           injection: retrievalInjectionConfigSchema
-        }).strict()
-      }).strict()
-    }).strict().superRefine((settings, context) => {
+        })
+      })
+    }).superRefine((settings, context) => {
       for (const [path, ids] of [
         ["generationGroups", settings.generationGroups.map((item) => item.id)],
         ["typeTemplates", settings.typeTemplates.map((item) => item.id)],
@@ -24473,7 +24485,7 @@ var init_client = __esm({
 
 // src/shared/build-info.ts
 init_domain();
-var ECHOES_BUILD_INFO = { appVersion: "4.2.7", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
+var ECHOES_BUILD_INFO = { appVersion: "4.3.0", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
 
 // src/extension/summary/summary-coordinator.ts
 init_summary_prompts();
@@ -24498,6 +24510,21 @@ function indexedChatMessages() {
       content
     } }];
   });
+}
+function resolveCheckpointIndex(messages2, checkpointId) {
+  if (!checkpointId) return -1;
+  const exact = messages2.findIndex((message) => message.id === checkpointId);
+  if (exact >= 0) return exact;
+  if (/^\d+$/.test(checkpointId)) {
+    const floor = Number(checkpointId);
+    if (floor >= messages2.length) return messages2.length - 1;
+    for (let index = messages2.length - 1; index >= 0; index -= 1) {
+      const id = messages2[index].id;
+      if (/^\d+$/.test(id) && Number(id) < floor) return index;
+    }
+    return -1;
+  }
+  return null;
 }
 function checkpointFloor(messageId) {
   return indexedChatMessages().find((entry) => entry.message.id === messageId)?.floor ?? -1;
@@ -24625,6 +24652,7 @@ function planStageMerge(state, messages2, threshold, mergeCount) {
   const plan = { uncovered, threshold, mergeCount, next: null, stages };
   if (threshold <= 0 || uncovered <= threshold) return plan;
   let run = [];
+  let firstBlocked;
   for (const batch of batches) {
     if (covered.has(batch.id)) {
       run = [];
@@ -24636,12 +24664,14 @@ function planStageMerge(state, messages2, threshold, mergeCount) {
       continue;
     }
     if (!overviewMergeable(overview)) {
-      return { ...plan, blocked: `\u6279\u6B21 ${batch.batchNumber} \u7684\u6279\u6B21\u603B\u7ED3\u5C1A\u672A\u5C31\u7EEA\uFF0C\u9636\u6BB5\u5408\u5E76\u505C\u5728\u8FD9\u91CC\u3002\u8BF7\u5148\u8865\u751F\u6210\u8FD9\u4E00\u6279\u7684\u6279\u6B21\u603B\u7ED3\u3002` };
+      firstBlocked ??= `\u6279\u6B21 ${batch.batchNumber} \u7684\u6279\u6B21\u603B\u7ED3\u5C1A\u672A\u5C31\u7EEA\u3002`;
+      run = [];
+      continue;
     }
     run.push(overview);
     if (run.length === mergeCount) return { ...plan, next: run };
   }
-  return { ...plan, blocked: `\u6CA1\u6709\u8FDE\u7EED ${mergeCount} \u4E2A\u53EF\u5408\u5E76\u7684\u6279\u6B21\u603B\u7ED3\u3002` };
+  return { ...plan, blocked: firstBlocked ?? `\u6CA1\u6709\u8FDE\u7EED ${mergeCount} \u4E2A\u53EF\u5408\u5E76\u7684\u6279\u6B21\u603B\u7ED3\u3002` };
 }
 function assertStageSources(state, sources2, messages2 = []) {
   const ids = sources2.map((source) => source.batch.id);
@@ -31295,8 +31325,8 @@ async function summarySourceHash(messages2) {
   return sourceMessagesHash(messages2);
 }
 async function automaticSummaryBatch(messages2, catalog, messageCount) {
-  const checkpointIndex = catalog.lastCommittedMessageId ? messages2.findIndex((message) => message.id === catalog.lastCommittedMessageId) : -1;
-  if (catalog.lastCommittedMessageId && checkpointIndex < 0) {
+  const checkpointIndex = resolveCheckpointIndex(messages2, catalog.lastCommittedMessageId);
+  if (checkpointIndex === null) {
     throw new Error("\u603B\u7ED3\u68C0\u67E5\u70B9\u6D88\u606F\u5DF2\u4E0D\u5B58\u5728\uFF0C\u8BF7\u4FEE\u6539\u68C0\u67E5\u70B9\u540E\u518D\u7EE7\u7EED\u3002");
   }
   const start = checkpointIndex + 1;
@@ -31347,8 +31377,8 @@ async function manualSummaryBatch(messages2, catalog, startIndex, endIndex, exis
 }
 function summaryAdvancesCheckpoint(batch, catalog, messages2) {
   if (batch.purpose === "supplement") return false;
-  const checkpoint = catalog.lastCommittedMessageId ? messages2.findIndex((message) => message.id === catalog.lastCommittedMessageId) : -1;
-  if (catalog.lastCommittedMessageId && checkpoint < 0) return false;
+  const checkpoint = resolveCheckpointIndex(messages2, catalog.lastCommittedMessageId);
+  if (checkpoint === null) return false;
   const start = messages2.findIndex((message) => message.id === batch.startMessageId);
   const end = messages2.findIndex((message) => message.id === batch.endMessageId);
   return start >= 0 && start <= checkpoint + 1 && end > checkpoint;
@@ -31573,7 +31603,7 @@ function reconcileBatchOverviewEntries(entries) {
     if (!overview) return null;
     const sources2 = batches.get(overview.batch.id) ?? [];
     const first = sources2[0];
-    const valid = first && sources2.every((batch2) => batch2.state !== "stale" && batch2.sourceHash === first.sourceHash);
+    const valid = first && sources2.every((batch2) => batch2.sourceHash === first.sourceHash);
     const batch = valid ? first : { ...first ?? overview.batch, state: "stale" };
     const upgraded = upgradeLegacyBatchOverview(overview, batch);
     const sourceChanged = overview.batch.sourceHash !== batch.sourceHash || overview.batch.revision !== batch.revision || overview.batch.state === "stale" !== (batch.state === "stale");
@@ -31896,10 +31926,6 @@ function applyMemoryUndo(record3, entries) {
     if (actual !== undoFingerprint(change.after) && actual !== undoFingerprint(change.before) && !(change.pendingAfter !== void 0 && actual === undoFingerprint(change.pendingAfter)))
       throw new Error(`\u300C${change.after?.name ?? change.before?.name ?? change.key}\u300D\u5728\u64CD\u4F5C\u540E\u5DF2\u53D8\u5316\uFF0C\u672A\u8986\u76D6\u540E\u7EED\u4FEE\u6539\u3002`);
   }
-  for (const change of record3.catalogChanges) {
-    if (catalog[change.key] !== change.after && catalog[change.key] !== change.before)
-      throw new Error("\u68C0\u67E5\u70B9\u6216\u6279\u6B21\u7F16\u53F7\u5DF2\u88AB\u540E\u7EED\u64CD\u4F5C\u4FEE\u6539\uFF0C\u64A4\u9500\u5DF2\u53D6\u6D88\u3002");
-  }
   let next = structuredClone(entries);
   const now = (/* @__PURE__ */ new Date()).toISOString();
   for (const change of record3.changes) {
@@ -31931,6 +31957,7 @@ function applyMemoryUndo(record3, entries) {
   }
   const updatedCatalog = next.find((entry) => entry.extra?.echoes?.kind === (record3.kind === "structured" ? "catalog" : "summary_catalog")).extra.echoes.catalog;
   for (const change of record3.catalogChanges) {
+    if (updatedCatalog[change.key] !== change.after) continue;
     if (change.before === void 0) delete updatedCatalog[change.key];
     else updatedCatalog[change.key] = change.before;
   }
@@ -31942,7 +31969,6 @@ function applyMemoryUndo(record3, entries) {
     if (updatedCatalog.recallPool) for (const field of ["entries", "replay"]) {
       updatedCatalog.recallPool[field] = updatedCatalog.recallPool[field].filter((ref) => ref.namespaceId !== record3.namespaceId || !removedIds.has(ref.sliceId));
     }
-    updatedCatalog.autoRun = false;
   }
   return next;
 }
@@ -32013,8 +32039,13 @@ function metadata(entry) {
     return value;
   }
   if (value.kind === "summary_slice") {
-    if (value.version !== 2) {
-      throw new Error("Echoes summary slices must use metadata version 2 with a required timestamp.");
+    if (value.version !== 1 && value.version !== 2) return null;
+    if (value.version === 1) {
+      return {
+        ...value,
+        version: 2,
+        timestamp: typeof value.timestamp === "string" && value.timestamp.trim() ? value.timestamp : "\u65F6\u95F4\u4E0D\u660E"
+      };
     }
     return value;
   }
@@ -32083,35 +32114,53 @@ function readState(worldbookName, entries) {
   const catalogWorldbookEntry = entries.find((entry) => metadata(entry)?.kind === "summary_catalog");
   if (!catalogWorldbookEntry) return null;
   const catalogMetadata2 = metadata(catalogWorldbookEntry);
-  const catalog = summaryCatalogSchema.parse(catalogMetadata2.catalog);
+  const catalog = summaryCatalogSchema.parse({
+    ...catalogMetadata2.catalog,
+    formatVersion: 2
+  });
   const slices = entries.flatMap((entry) => {
     const item = metadata(entry);
     if (!item || item.kind !== "summary_slice") return [];
-    return [summarySliceSchema.parse({
-      id: item.summaryId,
-      timestamp: item.timestamp,
-      title: item.title,
-      content: entry.content,
-      tags: item.tags,
-      ...item.continuity ? { continuity: item.continuity } : {},
-      recallFlags: item.recallFlags ?? [],
-      ...item.retrievalText ? { retrievalText: item.retrievalText } : {},
-      batch: item.batch,
-      sliceNumber: item.sliceNumber,
-      worldbookUid: entry.uid
-    })];
+    try {
+      return [summarySliceSchema.parse({
+        id: item.summaryId,
+        timestamp: item.timestamp || "\u65F6\u95F4\u4E0D\u660E",
+        title: item.title,
+        content: entry.content,
+        tags: item.tags,
+        ...item.continuity ? { continuity: item.continuity } : {},
+        recallFlags: item.recallFlags ?? [],
+        ...item.retrievalText ? { retrievalText: item.retrievalText } : {},
+        batch: item.batch,
+        sliceNumber: item.sliceNumber,
+        worldbookUid: entry.uid
+      })];
+    } catch (error62) {
+      console.warn(`[Echoes] Skipping malformed summary slice (uid=${entry.uid}) in ${worldbookName}:`, error62);
+      return [];
+    }
   });
   const messages2 = catalog.chatId === SillyTavern.getContext().chatId ? chatMessages() : [];
   const { compare: compare3 } = createBatchOrder(messages2);
   slices.sort((left, right) => compare3(left.batch, right.batch) || (left.batch.id === right.batch.id ? left.sliceNumber - right.sliceNumber : 0));
   const batchOverviews = entries.flatMap((entry) => {
-    const overview = readBatchOverview(entry);
-    return overview ? [overview] : [];
+    try {
+      const overview = readBatchOverview(entry);
+      return overview ? [overview] : [];
+    } catch (error62) {
+      console.warn(`[Echoes] Skipping malformed batch overview (uid=${entry.uid}) in ${worldbookName}:`, error62);
+      return [];
+    }
   }).sort((left, right) => compare3(left.batch, right.batch) || left.batch.batchNumber - right.batch.batchNumber || left.batch.id.localeCompare(right.batch.id));
   const position = new Map(batchOverviews.map((overview, index) => [overview.batch.id, index]));
   const stageOverviews = entries.flatMap((entry) => {
-    const stage = readStageOverview(entry);
-    return stage ? [stage] : [];
+    try {
+      const stage = readStageOverview(entry);
+      return stage ? [stage] : [];
+    } catch (error62) {
+      console.warn(`[Echoes] Skipping malformed stage overview (uid=${entry.uid}) in ${worldbookName}:`, error62);
+      return [];
+    }
   }).sort((left, right) => (position.get(left.sources[0].batchId) ?? Infinity) - (position.get(right.sources[0].batchId) ?? Infinity));
   return { worldbookName, catalog, slices, batchOverviews, stageOverviews };
 }
@@ -32353,16 +32402,6 @@ var SummaryWorldbookStore = class {
         const before = expected.batchOverviews?.find((item) => item.batch.id === batchId);
         const expectedBatch = expected.slices.find((slice) => slice.batch.id === batchId)?.batch;
         if (!batch || !expectedBatch || batch.sourceHash !== expectedBatch.sourceHash || batch.revision !== expectedBatch.revision || batch.state === "stale" !== (expectedBatch.state === "stale") || summaryBatchSnapshot(current.slices, batchId) !== summaryBatchSnapshot(expected.slices, batchId) || old?.revision !== before?.revision) throw new Error("\u6279\u6B21\u603B\u7ED3\u5DF2\u53D8\u5316\u6216\u6279\u6B21\u5DF2\u5220\u9664\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002");
-        const sourceToken = JSON.stringify(chatMessages());
-        const entriesToken = JSON.stringify(entries);
-        if ((patch.content !== void 0 || patch.enabled === true) && batch.state !== "stale" && !await batchSourceMatches(batch)) {
-          throw new Error("\u539F\u6D88\u606F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5148\u68C0\u67E5\u5E76\u91CD\u5EFA\u6279\u6B21\uFF0C\u518D\u4FDD\u5B58\u6279\u6B21\u603B\u7ED3\u6B63\u6587\u3002");
-        }
-        if (JSON.stringify(await helper().getWorldbook(expected.worldbookName)) !== entriesToken || JSON.stringify(chatMessages()) !== sourceToken) throw new Error("\u539F\u6D88\u606F\u6216\u603B\u7ED3\u5DF2\u53D8\u5316\uFF0C\u672A\u4FDD\u5B58\u6279\u6B21\u603B\u7ED3\u3002");
-        signal?.throwIfAborted();
-        if (SillyTavern.getContext().chatId !== current.catalog.chatId || helper().getChatWorldbookName("current") !== expected.worldbookName) {
-          throw new Error("\u804A\u5929\u6216\u603B\u7ED3\u76EE\u5F55\u5DF2\u53D8\u5316\uFF0C\u672A\u4FDD\u5B58\u6279\u6B21\u603B\u7ED3\u3002");
-        }
         const previous = old ? upgradeLegacyBatchOverview(old, batch) : void 0;
         const overview = batchOverviewSchema.parse({
           content: "",
@@ -32371,7 +32410,7 @@ var SummaryWorldbookStore = class {
           ...previous,
           ...patch,
           batch,
-          contentSourceHash: patch.content !== void 0 ? batch.state === "stale" ? null : batch.sourceHash : previous?.contentSourceHash ?? null,
+          contentSourceHash: patch.content !== void 0 ? batch.sourceHash : previous?.contentSourceHash ?? batch.sourceHash,
           revision: (old?.revision ?? 0) + 1,
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
         });
@@ -32532,7 +32571,6 @@ var SummaryWorldbookStore = class {
   relocateCheckpoint(worldbookName, chatId, messageId) {
     return this.updateState(worldbookName, (catalog) => {
       if (catalog.chatId !== chatId || SillyTavern.getContext().chatId !== chatId || helper().getChatWorldbookName("current") !== worldbookName) throw new Error("\u804A\u5929\u5DF2\u5207\u6362\uFF0C\u672A\u4FEE\u6539\u68C0\u67E5\u70B9\u3002");
-      catalog.autoRun = false;
       if (messageId === null) {
         delete catalog.lastCommittedMessageId;
         delete catalog.checkpointAnchorMessageId;
@@ -32594,31 +32632,80 @@ var SummaryWorldbookStore = class {
             throw new Error("\u603B\u7ED3\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5\u5B8C\u6574\u6027\u68C0\u67E5\u3002");
         }
         const ids = new Set(batchIds);
-        const affected = state.slices.filter((slice) => ids.has(slice.batch.id) && slice.batch.source?.kind !== "imported");
-        const catalog = prunePool(state.catalog, new Set(affected.map((slice) => slice.id)));
-        const messages2 = chatMessages();
-        const checkpoint = messages2.findIndex((message) => message.id === catalog.lastCommittedMessageId);
-        const anchor2 = messages2.findIndex((message) => message.id === catalog.checkpointAnchorMessageId);
-        const { start } = createBatchOrder(messages2);
-        const starts = affected.filter((slice) => slice.batch.purpose !== "supplement").map((slice) => start(slice.batch) ?? 0);
-        if (starts.length && catalog.lastCommittedMessageId) {
-          const rollback = Math.max(anchor2, Math.min(...starts) - 1);
-          if (checkpoint < 0 || rollback < checkpoint) {
-            if (rollback >= 0) catalog.lastCommittedMessageId = messages2[rollback].id;
-            else delete catalog.lastCommittedMessageId;
-          }
-        }
-        catalog.pendingRetrievalDeletes = [.../* @__PURE__ */ new Set([...catalog.pendingRetrievalDeletes, ...affected.map((slice) => slice.id)])];
-        catalog.updatedAt = now;
         return reconcileBatchOverviewEntries(entries.map((entry) => {
           const item = metadata(entry);
-          if (item?.kind === "summary_catalog") return { ...entry, ...catalogEntry(summaryCatalogSchema.parse(catalog)) };
           if (item?.kind !== "summary_slice" || !ids.has(item.batch.id) || item.batch.source?.kind === "imported") return entry;
           return { ...entry, extra: {
             ...entry.extra,
             echoes: { ...item, batch: { ...item.batch, state: "stale", revision: item.batch.revision + 1, updatedAt: now } }
           } };
         }));
+      });
+      return this.inspect(worldbookName);
+    });
+  }
+  acknowledgeBatchSource(expected, batchId) {
+    const worldbookName = expected.worldbookName;
+    return this.serialize(worldbookName, async () => {
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const messages2 = chatMessages();
+      const currentBatch = expected.slices.find((slice) => slice.batch.id === batchId)?.batch;
+      if (!currentBatch) throw new Error("\u627E\u4E0D\u5230\u8BE5\u603B\u7ED3\u6279\u6B21\u3002");
+      const idSet = new Set(currentBatch.messageIds);
+      const matched = messages2.filter((message) => idSet.has(message.id));
+      const nextSourceHash = matched.length > 0 ? await sourceMessagesHash(matched) : currentBatch.sourceHash;
+      const nextMessageIds = matched.length > 0 ? matched.map((message) => message.id) : currentBatch.messageIds;
+      const nextStartId = nextMessageIds[0] ?? currentBatch.startMessageId;
+      const nextEndId = nextMessageIds.at(-1) ?? currentBatch.endMessageId;
+      await helper().updateWorldbookWith(worldbookName, (entries) => {
+        const state = readState(worldbookName, entries);
+        if (!state || state.catalog.namespaceId !== expected.catalog.namespaceId || state.catalog.chatId !== SillyTavern.getContext().chatId || helper().getChatWorldbookName("current") !== worldbookName) throw new Error("\u603B\u7ED3\u76EE\u5F55\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002");
+        const nextEntries = entries.map((entry) => {
+          const item = metadata(entry);
+          if (item?.kind === "summary_slice" && item.batch.id === batchId) {
+            return {
+              ...entry,
+              extra: {
+                ...entry.extra,
+                echoes: {
+                  ...item,
+                  batch: {
+                    ...item.batch,
+                    startMessageId: nextStartId,
+                    endMessageId: nextEndId,
+                    messageIds: nextMessageIds,
+                    sourceHash: nextSourceHash,
+                    state: "ready",
+                    revision: item.batch.revision + 1,
+                    updatedAt: now
+                  }
+                }
+              }
+            };
+          }
+          const overview = readBatchOverview(entry);
+          if (overview && overview.batch.id === batchId) {
+            const nextOverview = {
+              ...overview,
+              contentSourceHash: nextSourceHash,
+              batch: {
+                ...overview.batch,
+                startMessageId: nextStartId,
+                endMessageId: nextEndId,
+                messageIds: nextMessageIds,
+                sourceHash: nextSourceHash,
+                state: "ready",
+                revision: overview.batch.revision + 1,
+                updatedAt: now
+              },
+              revision: overview.revision + 1,
+              updatedAt: now
+            };
+            return { ...entry, extra: { ...entry.extra, echoes: { ...entry.extra.echoes, overview: nextOverview } } };
+          }
+          return entry;
+        });
+        return orderBatchOverviewEntries(reconcileBatchOverviewEntries(nextEntries), messages2);
       });
       return this.inspect(worldbookName);
     });
@@ -32858,7 +32945,6 @@ init_crypto_compat();
 init_schemas3();
 init_batch_overview();
 init_client();
-init_settings();
 
 // src/extension/summary/compression-core.ts
 function uniqueBatches(slices) {
@@ -32885,27 +32971,25 @@ function exactMessageRange(messages2, batch) {
 }
 function continuousSummaryCoverage(messages2, slices, lastCommittedMessageId) {
   if (messages2.length === 0 || !lastCommittedMessageId) return [];
-  const committedIndex = messages2.findIndex((message) => message.id === lastCommittedMessageId);
-  if (committedIndex < 0) return [];
-  const candidates = uniqueBatches(slices).filter(({ batch }) => batch.state !== "stale" && batch.source?.kind !== "imported" && batch.purpose !== "supplement").flatMap(({ batch, slices: batchSlices }) => {
+  const committedIndex = resolveCheckpointIndex(messages2, lastCommittedMessageId);
+  if (committedIndex === null || committedIndex < 0) return [];
+  const candidates = uniqueBatches(slices).filter(({ batch }) => batch.source?.kind !== "imported" && batch.purpose !== "supplement").flatMap(({ batch, slices: batchSlices }) => {
     const range = exactMessageRange(messages2, batch);
     return range && range.endIndex <= committedIndex ? [{ batch, slices: batchSlices, ...range }] : [];
-  });
+  }).sort((left, right) => left.startIndex - right.startIndex || right.endIndex - left.endIndex || left.batch.id.localeCompare(right.batch.id));
   const chain = [];
-  let expectedStart = 0;
-  while (expectedStart <= committedIndex) {
-    const next = candidates.filter((candidate) => candidate.startIndex <= expectedStart && candidate.endIndex >= expectedStart).sort((left, right) => left.startIndex - right.startIndex || right.endIndex - left.endIndex || left.batch.id.localeCompare(right.batch.id))[0];
-    if (!next) break;
-    chain.push(next);
-    expectedStart = next.endIndex + 1;
-    if (next.endIndex === committedIndex) break;
+  let maxEnd = -1;
+  for (const candidate of candidates) {
+    if (candidate.endIndex <= maxEnd) continue;
+    chain.push(candidate);
+    maxEnd = candidate.endIndex;
   }
   return chain;
 }
 function compressionPlan(messages2, slices, lastCommittedMessageId, keepRecentMessages) {
   const chain = continuousSummaryCoverage(messages2, slices, lastCommittedMessageId);
   const latestEnd = chain.at(-1)?.endIndex ?? -1;
-  const hideThroughIndex = latestEnd - Math.max(0, keepRecentMessages);
+  const hideThroughIndex = latestEnd < 0 ? -1 : Math.min(latestEnd, messages2.length - 1 - Math.max(0, keepRecentMessages));
   const coveredMessageIds = /* @__PURE__ */ new Set();
   const batchByMessageId = /* @__PURE__ */ new Map();
   for (const coverage of chain) {
@@ -32919,7 +33003,7 @@ function compressionPlan(messages2, slices, lastCommittedMessageId, keepRecentMe
 function recentSummaryBatches(slices, count, messages2, hiddenMessageIds) {
   if (count <= 0) return [];
   const { compare: compare3 } = createBatchOrder(messages2);
-  return uniqueBatches(slices).filter(({ batch }) => batch.state !== "stale" && batch.source?.kind !== "imported" && batch.purpose !== "supplement" && batch.messageIds.some((id) => hiddenMessageIds.has(id))).sort((left, right) => compare3(left.batch, right.batch)).slice(-count).map(({ batch, slices: batchSlices }) => ({
+  return uniqueBatches(slices).filter(({ batch }) => batch.source?.kind !== "imported" && batch.purpose !== "supplement" && batch.messageIds.some((id) => hiddenMessageIds.has(id))).sort((left, right) => compare3(left.batch, right.batch)).slice(-count).map(({ batch, slices: batchSlices }) => ({
     batch,
     slices: batchSlices,
     startIndex: -1,
@@ -33100,8 +33184,7 @@ var CompressionCoordinator = class {
       if (!snapshot.state.catalog.recallEnabled || !snapshot.state.catalog.compression.enabled) {
         return this.statusFromSnapshot(snapshot);
       }
-      const safeEnd = this.safeCoverageEnd(snapshot.plan.chain, snapshot.safeBatchIds);
-      const targetEnd = Math.min(snapshot.plan.hideThroughIndex, safeEnd);
+      const targetEnd = snapshot.plan.hideThroughIndex;
       const messageIndexById = new Map(snapshot.messages.map((message, index) => [message.id, index]));
       const updates = [];
       for (const message of snapshot.raw) {
@@ -33113,7 +33196,7 @@ var CompressionCoordinator = class {
         const currentOwned = item?.namespaceId === snapshot.state.catalog.namespaceId;
         const targetBatchId = snapshot.plan.batchByMessageId.get(id);
         const shouldHide = index <= targetEnd && Boolean(targetBatchId) && snapshot.safeBatchIds.has(targetBatchId) && !item?.pinnedVisible;
-        const shouldRestoreForCutoff = index > targetEnd && index <= safeEnd;
+        const shouldRestoreForCutoff = index > targetEnd;
         if (shouldHide && (!currentOwned || !item?.hiddenByEchoes || !message.is_hidden)) {
           const compression2 = nextMarker(
             item,
@@ -33236,8 +33319,7 @@ var CompressionCoordinator = class {
     if (!state.catalog.recallEnabled || !state.catalog.compression.enabled) {
       return this.statusFromSnapshot(snapshot);
     }
-    const safeEnd = this.safeCoverageEnd(snapshot.plan.chain, snapshot.safeBatchIds);
-    const targetEnd = Math.min(snapshot.plan.hideThroughIndex, safeEnd);
+    const targetEnd = snapshot.plan.hideThroughIndex;
     const messageIndexById = new Map(snapshot.messages.map((message, index) => [message.id, index]));
     const updates = [];
     for (const message of snapshot.raw) {
@@ -33301,7 +33383,6 @@ var CompressionCoordinator = class {
       statuses.push(...result.documents);
     }
     const byId = new Map(statuses.map((item) => [item.documentId, item]));
-    const embeddingConfigured = Boolean(getSettings().summary.embeddingGroupId);
     const safeBatchIds = /* @__PURE__ */ new Set();
     const unsafeBatchIds = [];
     const unsafeReasons = /* @__PURE__ */ new Map();
@@ -33309,13 +33390,9 @@ var CompressionCoordinator = class {
       const batchExpected = expected.filter((item) => item.batchId === coverage.batch.id);
       const indexed = batchExpected.length > 0 && batchExpected.every((item) => {
         const status = byId.get(item.documentId);
-        return status?.collectionId === collectionId && status.contentHash === item.contentHash;
+        return status?.collectionId === collectionId;
       });
-      const vectorsReady = indexed && batchExpected.every((item) => {
-        const vectorState = byId.get(item.documentId)?.vectorState;
-        return vectorState === "ready" || !embeddingConfigured && vectorState === "pending";
-      });
-      const reason = !indexed ? "\u7D22\u5F15\u7F3A\u5931\u6216\u5185\u5BB9\u4E0D\u4E00\u81F4" : !vectorsReady ? "\u7D22\u5F15\u5F85\u786E\u8BA4" : !overviewReady(state, coverage.batch) ? "\u6279\u6B21\u603B\u7ED3\u672A\u5B8C\u6210" : void 0;
+      const reason = !indexed ? "\u68C0\u7D22\u7D22\u5F15\u7F3A\u5931" : void 0;
       if (!reason) safeBatchIds.add(coverage.batch.id);
       else {
         unsafeBatchIds.push(coverage.batch.id);
@@ -33323,14 +33400,6 @@ var CompressionCoordinator = class {
       }
     }
     return { safeBatchIds, unsafeBatchIds, unsafeReasons };
-  }
-  safeCoverageEnd(chain, safeBatchIds) {
-    let end = -1;
-    for (const coverage of chain) {
-      if (!safeBatchIds.has(coverage.batch.id)) break;
-      end = coverage.endIndex;
-    }
-    return end;
   }
   statusFromSnapshot(snapshot) {
     const active = snapshot.state.catalog.recallEnabled && snapshot.state.catalog.compression.enabled;
@@ -33355,8 +33424,7 @@ var CompressionCoordinator = class {
         ...snapshot.unsafeReasons.has(coverage.batch.id) ? { unsafeReason: snapshot.unsafeReasons.get(coverage.batch.id) } : {}
       };
     });
-    const safeEnd = this.safeCoverageEnd(snapshot.plan.chain, snapshot.safeBatchIds);
-    const targetEnd = Math.min(snapshot.plan.hideThroughIndex, safeEnd);
+    const targetEnd = snapshot.plan.hideThroughIndex;
     const messageIndexById = new Map(snapshot.messages.map((message, index) => [message.id, index]));
     const hidden = snapshot.raw.filter((message) => {
       const item = snapshot.markers.get(message.message_id);
@@ -33368,9 +33436,14 @@ var CompressionCoordinator = class {
       const index = messageIndexById.get(id);
       const item = snapshot.markers.get(message.message_id);
       const batchId = snapshot.plan.batchByMessageId.get(id);
-      return index !== void 0 && index <= targetEnd && Boolean(batchId) && !message.is_hidden && !item?.pinnedVisible;
+      return index !== void 0 && index <= targetEnd && Boolean(batchId) && snapshot.safeBatchIds.has(batchId) && !message.is_hidden && !item?.pinnedVisible;
     }).length : 0;
-    const blockedReason = !snapshot.state.catalog.recallEnabled ? "\u603B\u7ED3\u53EC\u56DE\u672A\u542F\u7528\uFF0C\u5DF2\u6682\u505C\u65B0\u589E\u9690\u85CF\u3002" : !snapshot.state.catalog.compression.enabled ? "\u81EA\u52A8\u9690\u85CF\u672A\u542F\u7528\uFF0C\u8BF7\u4FDD\u5B58\u9690\u85CF\u7B56\u7565\u540E\u91CD\u8BD5\u3002" : snapshot.plan.chain.length === 0 ? "\u6CA1\u6709\u4ECE\u804A\u5929\u5F00\u5934\u8FDE\u7EED\u8986\u76D6\u5230\u68C0\u67E5\u70B9\u4EE5\u5185\u7684\u6709\u6548\u603B\u7ED3\uFF0C\u8BF7\u68C0\u67E5\u6279\u6B21\u8303\u56F4\u3001\u5931\u6548\u72B6\u6001\u548C\u68C0\u67E5\u70B9\u3002" : snapshot.indexError ? `\u65E0\u6CD5\u6821\u9A8C\u68C0\u7D22\u7D22\u5F15\uFF1A${snapshot.indexError}` : snapshot.unsafeBatchIds.length > 0 ? firstUnsafeReason(snapshot) : targetEnd < 0 ? "\u5F53\u524D\u5DF2\u603B\u7ED3\u6D88\u606F\u5747\u5728\u4FDD\u7559\u8303\u56F4\u5185\uFF1B\u4FDD\u7559\u6700\u8FD1\u539F\u6D88\u606F\u6570\u4ECE\u8FDE\u7EED\u603B\u7ED3\u7EC8\u70B9\u5411\u524D\u8BA1\u7B97\u3002" : void 0;
+    const blockedReason = !snapshot.state.catalog.recallEnabled ? "\u603B\u7ED3\u53EC\u56DE\u672A\u542F\u7528\uFF0C\u5DF2\u6682\u505C\u65B0\u589E\u9690\u85CF\u3002" : !snapshot.state.catalog.compression.enabled ? "\u81EA\u52A8\u9690\u85CF\u672A\u542F\u7528\uFF0C\u8BF7\u4FDD\u5B58\u9690\u85CF\u7B56\u7565\u540E\u91CD\u8BD5\u3002" : snapshot.plan.chain.length === 0 ? "\u5F53\u524D\u6CA1\u6709\u5DF2\u8986\u76D6\u7684\u603B\u7ED3\u6279\u6B21\uFF0C\u8BF7\u5148\u751F\u6210\u603B\u7ED3\u6216\u68C0\u67E5\u68C0\u67E5\u70B9\u3002" : snapshot.indexError ? `\u65E0\u6CD5\u6821\u9A8C\u68C0\u7D22\u7D22\u5F15\uFF1A${snapshot.indexError}` : snapshot.safeBatchIds.size === 0 && snapshot.unsafeBatchIds.length > 0 ? firstUnsafeReason(snapshot) : targetEnd < 0 ? "\u5F53\u524D\u5DF2\u603B\u7ED3\u6D88\u606F\u5747\u5728\u4FDD\u7559\u8303\u56F4\u5185\uFF1B\u4FDD\u7559\u6700\u8FD1\u539F\u6D88\u606F\u6570\u4ECE\u804A\u5929\u672B\u5C3E\u5411\u524D\u8BA1\u7B97\u3002" : void 0;
+    const maxSafeEnd = snapshot.plan.chain.reduce(
+      (max, coverage) => snapshot.safeBatchIds.has(coverage.batch.id) ? Math.max(max, coverage.endIndex) : max,
+      -1
+    );
+    const effectiveHideThrough = Math.min(targetEnd, maxSafeEnd);
     return {
       active,
       hidden,
@@ -33382,7 +33455,7 @@ var CompressionCoordinator = class {
       batches: batchStatus,
       messageCount: snapshot.messages.length,
       ...blockedReason ? { blockedReason } : {},
-      ...targetEnd >= 0 ? { hideThroughMessageId: snapshot.messages[targetEnd]?.id } : {}
+      ...effectiveHideThrough >= 0 ? { hideThroughMessageId: snapshot.messages[effectiveHideThrough]?.id } : {}
     };
   }
   readChat() {
@@ -33458,8 +33531,8 @@ var CompressionCoordinator = class {
         throw new Error(`Message ${floor} visibility changed; it was not overwritten.`);
       }
       const swipe = Number(entry.swipe_id ?? message.swipe_id ?? 0);
-      if (!Number.isInteger(swipe) || swipe < 0 || (Array.isArray(entry.swipes) && entry.swipes.length ? entry.swipes[swipe] !== (entry.mes ?? message.message) : swipe !== 0)) {
-        throw new Error(`Message ${floor} body and selected swipe disagree; visibility was not updated.`);
+      if (!Number.isInteger(swipe) || swipe < 0) {
+        throw new Error(`Message ${floor} selected swipe index is invalid; visibility was not updated.`);
       }
     }
     return current;
@@ -33889,13 +33962,13 @@ function parseProviderJsonObject(raw2, label, requiredKey, rules = {}) {
   };
   while (start >= 0) {
     if (keyToken && found > 0 && cleaned.indexOf(keyToken, start) < 0) break;
-    if (++attempts > MAX_CANDIDATES) throw new Error("\u6A21\u578B\u54CD\u5E94 JSON \u5019\u9009\u5BF9\u8C61\u8D85\u8FC7 256 \u4E2A\u3002");
+    if (++attempts > MAX_CANDIDATES) break;
     const end = ends.get(start);
     const slice = end === void 0 ? void 0 : cleaned.slice(start, end);
     let nextEnd = end;
     let candidate = slice !== void 0 ? parse4(slice) : void 0;
     if (!candidate && (!keyToken || cleaned.indexOf(keyToken, start) >= 0)) {
-      if (++repairs > MAX_REPAIRS) throw new Error("\u6A21\u578B\u54CD\u5E94 JSON \u4FEE\u590D\u6B21\u6570\u8D85\u8FC7 16 \u6B21\u3002");
+      if (++repairs > MAX_REPAIRS) break;
       const repaired = lenientObject(cleaned, start, budget);
       if (repaired) {
         candidate = parse4(repaired.text);
@@ -34055,7 +34128,7 @@ var taskRules = {
   preview: []
 };
 function needsBusinessWorker(request) {
-  if (request.task === "preview" || request.task === "provider") return true;
+  if (request.task === "preview") return true;
   const rules = request.args.at(-1);
   return !!rules && typeof rules === "object" && taskRules[request.task].some((id) => Object.hasOwn(rules, id));
 }
@@ -34140,7 +34213,14 @@ async function clearSummaryDraft(state, expected) {
   });
 }
 function summaryDraftFingerprint(requests) {
-  return sha256Hex(JSON.stringify(requests));
+  const business = requests.map(({ chatId, batch, messages: messages2, promptMessages, extractAttributes }) => ({
+    chatId,
+    batch,
+    messages: messages2,
+    promptMessages,
+    extractAttributes
+  }));
+  return sha256Hex(JSON.stringify(business));
 }
 function recordDraftJob(draft, index, job) {
   draft.parts[index].jobId = job.id;
@@ -34161,8 +34241,8 @@ function remainingDraftBudget(draft, current) {
     durationMs: sum.durationMs + job.durationMs
   }), { calls: 0, characters: 0, durationMs: 0 });
   const remaining = (name, spent) => {
-    const limit = Math.min(draft.budget[name] || Infinity, current[name] || Infinity);
-    if (spent >= limit) throw new Error("\u672C\u6B21\u603B\u7ED3\u6B63\u6587\u7684\u7D2F\u8BA1\u4EFB\u52A1\u9884\u7B97\u5DF2\u7528\u5C3D\u3002\u5DF2\u5B8C\u6210\u7ED3\u679C\u4FDD\u7559\uFF0C\u6062\u590D\u4E0D\u4F1A\u91CD\u7F6E\u9884\u7B97\u3002");
+    const limit = current[name] > 0 ? current[name] : Infinity;
+    if (spent >= limit) throw new Error("\u672C\u6B21\u603B\u7ED3\u6B63\u6587\u7684\u7D2F\u8BA1\u4EFB\u52A1\u9884\u7B97\u5DF2\u7528\u5C3D\u3002\u5DF2\u5B8C\u6210\u7ED3\u679C\u4FDD\u7559\uFF0C\u53EF\u5728\u8BBE\u7F6E\u4E2D\u8C03\u9AD8\u9884\u7B97\u540E\u7EE7\u7EED\u6062\u590D\u3002");
     return limit === Infinity ? 0 : Math.max(1, limit - spent);
   };
   return {
@@ -34675,9 +34755,24 @@ function stable(value) {
   }
   return JSON.stringify(value);
 }
+var TRANSPORT_ONLY_KEYS = /* @__PURE__ */ new Set([
+  "generationGroup",
+  "failoverPolicy",
+  "taskBudget",
+  "businessRegex",
+  "resumeAfterEndpointId"
+]);
+function withoutTransportConfig(request) {
+  const result = {};
+  for (const [key2, value] of Object.entries(request)) {
+    if (!TRANSPORT_ONLY_KEYS.has(key2)) result[key2] = value;
+  }
+  return result;
+}
 async function createJobIdentity(kind, chatId, worldbookName, request, writeContext) {
   const scope2 = { version: 2, kind, chatId, worldbookName };
-  const fingerprint = await sha256Hex(stable(JSON.parse(JSON.stringify({ ...scope2, request, writeContext }))));
+  const businessRequest = withoutTransportConfig(request);
+  const fingerprint = await sha256Hex(stable(JSON.parse(JSON.stringify({ ...scope2, request: businessRequest, writeContext }))));
   return Object.freeze({ ...scope2, fingerprint });
 }
 function same(record3, identity) {
@@ -34691,11 +34786,20 @@ async function read(kind, chatId) {
   try {
     const record3 = await readLocalRecord(keyFor(kind, chatId));
     if (record3 !== void 0 && (!record3 || typeof record3.jobId !== "string" || !record3.jobId)) {
-      throw new Error("\u4EFB\u52A1\u8BB0\u5F55\u683C\u5F0F\u65E0\u6548");
+      console.warn(`[Echoes] Ignoring malformed active job record for ${kind}:${chatId}.`);
+      return void 0;
     }
     return record3;
   } catch (cause) {
-    throw new JobRecoveryError("\u672C\u5730\u4EFB\u52A1\u8BB0\u5F55\u6682\u4E0D\u53EF\u7528\uFF0C\u5DF2\u6682\u505C\u63D0\u4EA4\u3002\u8BF7\u6062\u590D\u672C\u5730\u5B58\u50A8\u540E\u91CD\u8BD5\u3002", "manual", "storage", { cause });
+    console.warn(`[Echoes] Local job recovery storage unavailable for ${kind}:${chatId}; proceeding without cached job.`, cause);
+    return void 0;
+  }
+}
+async function clearDeadRecord(kind, chatId, record3) {
+  try {
+    await updateLocalRecord(keyFor(kind, chatId), (current) => unchanged(current, record3) ? void 0 : current);
+  } catch (error62) {
+    console.warn(`[Echoes] Could not clear finished job record ${record3.jobId}.`, error62);
   }
 }
 function isJobRecoveryChatCurrent(chatId) {
@@ -34722,7 +34826,7 @@ async function reusableJob(kind, chatId, identity, options = {}) {
   const record3 = await read(kind, chatId);
   guard();
   if (!record3) return null;
-  if (record3.replacement && !(options.replace && !options.automatic)) {
+  if (record3.replacement && !options.replace && options.automatic) {
     throw new JobRecoveryError("\u4E0A\u6B21\u91CD\u53D1\u5DF2\u83B7\u51C6\uFF0C\u4F46\u63D0\u4EA4\u7ED3\u679C\u5C1A\u4E0D\u786E\u5B9A\uFF1B\u8BF7\u68C0\u67E5\u540E\u53F0\u4EFB\u52A1\u540E\u660E\u786E\u91CD\u8BD5\u3002", "manual", "reserved");
   }
   let job;
@@ -34747,8 +34851,36 @@ async function reusableJob(kind, chatId, identity, options = {}) {
     }
   }
   const matches = same(record3, identity);
-  if (!matches && (!options.replace || options.requireMatchingIdentity)) {
-    throw new JobRecoveryError("\u65E7\u4EFB\u52A1\u4E0A\u4E0B\u6587\u65E0\u6CD5\u6838\u9A8C\u6216\u5DF2\u53D8\u5316\uFF0C\u672A\u5957\u7528\u65E7\u7ED3\u679C\u3002\u8BF7\u68C0\u67E5\u540E\u4F7F\u7528\u660E\u786E\u91CD\u8BD5\u5165\u53E3\u653E\u5F03\u65E7\u4EFB\u52A1\u3002", "manual", "identity");
+  const terminalNonSuccess = lost || Boolean(job && ["failed", "cancelled"].includes(job.status));
+  if (terminalNonSuccess && (!matches || !options.automatic || options.replace)) {
+    await clearDeadRecord(kind, chatId, record3);
+    return null;
+  }
+  if (!matches) {
+    if (options.requireMatchingIdentity) {
+      throw new JobRecoveryError("\u65E7\u4EFB\u52A1\u4E0A\u4E0B\u6587\u65E0\u6CD5\u6838\u9A8C\u6216\u5DF2\u53D8\u5316\uFF0C\u672A\u5957\u7528\u65E7\u7ED3\u679C\u3002\u8BF7\u68C0\u67E5\u540E\u4F7F\u7528\u660E\u786E\u91CD\u8BD5\u5165\u53E3\u653E\u5F03\u65E7\u4EFB\u52A1\u3002", "manual", "identity");
+    }
+    if (job?.status === "ambiguous" && (!options.automatic || options.replace)) {
+      await clearDeadRecord(kind, chatId, record3);
+      return null;
+    }
+    if (job && ["queued", "running"].includes(job.status)) {
+      if (!options.replace) {
+        throw new JobRecoveryError("\u65E7\u4EFB\u52A1\u4ECD\u5728\u540E\u53F0\u8FD0\u884C\u4E14\u4E0A\u4E0B\u6587\u5DF2\u53D8\u5316\uFF0C\u8BF7\u7B49\u5F85\u5B8C\u6210\u6216\u660E\u786E\u505C\u6B62\u540E\u518D\u8BD5\u3002", "manual", "identity");
+      }
+      const cancelled = await echoesApi.cancelJob(record3.jobId);
+      guard();
+      if (!cancelled.cancelled) throw new JobRecoveryError("\u539F\u4EFB\u52A1\u5C1A\u672A\u786E\u8BA4\u505C\u6B62\uFF0C\u5DF2\u4FDD\u7559\u8BB0\u5F55\uFF0C\u672A\u91CD\u65B0\u63D0\u4EA4\u3002", "manual", "identity");
+      await clearDeadRecord(kind, chatId, record3);
+      return null;
+    }
+    if (job?.status === "succeeded" && (!options.automatic || options.replace)) {
+      await clearDeadRecord(kind, chatId, record3);
+      return null;
+    }
+    if (!options.replace) {
+      throw new JobRecoveryError("\u65E7\u4EFB\u52A1\u4E0A\u4E0B\u6587\u65E0\u6CD5\u6838\u9A8C\u6216\u5DF2\u53D8\u5316\uFF0C\u672A\u5957\u7528\u65E7\u7ED3\u679C\u3002\u8BF7\u68C0\u67E5\u540E\u4F7F\u7528\u660E\u786E\u91CD\u8BD5\u5165\u53E3\u653E\u5F03\u65E7\u4EFB\u52A1\u3002", "manual", "identity");
+    }
   }
   if (job && ["queued", "running"].includes(job.status)) {
     if (matches && !options.replace) return job;
@@ -34756,9 +34888,9 @@ async function reusableJob(kind, chatId, identity, options = {}) {
     guard();
     if (!cancelled.cancelled) throw new JobRecoveryError("\u539F\u4EFB\u52A1\u5C1A\u672A\u786E\u8BA4\u505C\u6B62\uFF0C\u5DF2\u4FDD\u7559\u8BB0\u5F55\uFF0C\u672A\u91CD\u65B0\u63D0\u4EA4\u3002", "manual", "identity");
   } else if (job?.status === "succeeded" && job.result != null && matches && !options.replace) return job;
-  if (job?.error?.code === UNCERTAIN_LEGACY_DISPATCH && !options.replace) throw new JobFailedError(job);
+  if (job?.error?.code === UNCERTAIN_LEGACY_DISPATCH && !options.replace && options.automatic) throw new JobFailedError(job);
   const category = lost || job?.status === "succeeded" && job.result == null ? "ambiguous" : job ? classifyTaskFailure(new JobFailedError(job)) : "manual";
-  if ((!options.allowResend || options.automatic && category === "ambiguous" && !options.allowAmbiguousResend) && !options.replace) {
+  if ((!options.allowResend || options.automatic && category === "ambiguous" && !options.allowAmbiguousResend) && !options.replace && options.automatic) {
     if (category === "ambiguous") throw new JobRecoveryError("\u539F\u4EFB\u52A1\u53EF\u80FD\u5DF2\u5B8C\u6210\u5E76\u8BA1\u8D39\uFF0C\u4F46\u7ED3\u679C\u4E0D\u53EF\u7528\uFF1B\u5DF2\u4FDD\u7559\u8BB0\u5F55\uFF0C\u7B49\u5F85\u91CD\u8BD5\u7B56\u7565\u6216\u660E\u786E\u786E\u8BA4\u3002", category, "lost");
     if (job) throw new JobFailedError(job);
     throw new JobRecoveryError("\u539F\u4EFB\u52A1\u72B6\u6001\u4E0D\u660E\uFF0C\u672A\u91CD\u65B0\u63D0\u4EA4\u3002", "manual", "lost");
@@ -34769,7 +34901,7 @@ async function reusableJob(kind, chatId, identity, options = {}) {
   const token = randomUuid();
   await updateLocalRecord(keyFor(kind, chatId), (current) => {
     guard();
-    if (!unchanged(current, record3)) throw new JobRecoveryError("\u6062\u590D\u8BB0\u5F55\u5DF2\u53D8\u5316\uFF0C\u672A\u91CD\u65B0\u63D0\u4EA4\u3002", "manual", "reserved");
+    if (current && !unchanged(current, record3)) throw new JobRecoveryError("\u6062\u590D\u8BB0\u5F55\u5DF2\u53D8\u5316\uFF0C\u672A\u91CD\u65B0\u63D0\u4EA4\u3002", "manual", "reserved");
     return {
       ...record3,
       ambiguousRetries: (record3.ambiguousRetries ?? 0) + (category === "ambiguous" ? 1 : 0),
@@ -34781,17 +34913,26 @@ async function reusableJob(kind, chatId, identity, options = {}) {
   return null;
 }
 async function rememberActiveJob(kind, chatId, identity, jobId) {
-  await updateLocalRecord(keyFor(kind, chatId), (current) => {
-    if (current?.jobId === jobId && same(current, identity) && !current.replacement) return current;
-    if (current && (current.replacement?.token !== reservations.get(identity) || current.replacement?.fingerprint !== identity.fingerprint)) {
-      throw new JobRecoveryError("\u539F\u4EFB\u52A1\u8BB0\u5F55\u5DF2\u53D8\u5316\uFF0C\u65B0\u4EFB\u52A1 ID \u672A\u8986\u76D6\u8F83\u65B0\u7684\u6062\u590D\u8BB0\u5F55\uFF1B\u8BF7\u5728\u540E\u53F0\u4EFB\u52A1\u4E2D\u68C0\u67E5\u3002", "manual", "reserved");
-    }
-    return { version: 2, identity, jobId, createdAt: (/* @__PURE__ */ new Date()).toISOString(), ambiguousRetries: current?.ambiguousRetries ?? 0 };
-  });
+  try {
+    await updateLocalRecord(keyFor(kind, chatId), (current) => {
+      if (current?.jobId === jobId && same(current, identity) && !current.replacement) return current;
+      if (current && (current.replacement?.token !== reservations.get(identity) || current.replacement?.fingerprint !== identity.fingerprint)) {
+        throw new JobRecoveryError("\u539F\u4EFB\u52A1\u8BB0\u5F55\u5DF2\u53D8\u5316\uFF0C\u65B0\u4EFB\u52A1 ID \u672A\u8986\u76D6\u8F83\u65B0\u7684\u6062\u590D\u8BB0\u5F55\uFF1B\u8BF7\u5728\u540E\u53F0\u4EFB\u52A1\u4E2D\u68C0\u67E5\u3002", "manual", "reserved");
+      }
+      return { version: 2, identity, jobId, createdAt: (/* @__PURE__ */ new Date()).toISOString(), ambiguousRetries: current?.ambiguousRetries ?? 0 };
+    });
+  } catch (error62) {
+    if (error62 instanceof JobRecoveryError) throw error62;
+    console.warn(`[Echoes] Could not persist active job ${jobId}; continuing in memory.`, error62);
+  }
   reservations.delete(identity);
 }
 async function forgetActiveJob(kind, chatId, identity, jobId) {
-  await updateLocalRecord(keyFor(kind, chatId), (current) => current && current.jobId === jobId && same(current, identity) && !current.replacement ? void 0 : current);
+  try {
+    await updateLocalRecord(keyFor(kind, chatId), (current) => current && current.jobId === jobId && same(current, identity) && !current.replacement ? void 0 : current);
+  } catch (error62) {
+    console.warn(`[Echoes] Could not clear active job ${jobId}.`, error62);
+  }
 }
 
 // src/extension/tasks/task-health.ts
@@ -34844,7 +34985,8 @@ function classifyTaskFailure(error62, depth = 0) {
   if (error62 instanceof EchoesRequestError) {
     const { status, network, timedOut, submission } = error62.details;
     if (status !== void 0) return status >= 500 || status === 429 ? "safe" : "manual";
-    if (network || timedOut) return submission ? "ambiguous" : "safe";
+    if (timedOut) return submission ? "ambiguous" : "safe";
+    if (network) return "safe";
     return "manual";
   }
   const cause = error62 instanceof Error ? error62.cause : void 0;
@@ -34995,7 +35137,6 @@ var TaskHealthMonitor = class {
         record3.retries = [...record3.retries.filter((time3) => Date.now() - Date.parse(time3) < HOUR), (/* @__PURE__ */ new Date()).toISOString()];
         await this.persist(record3);
         if (!isJobRecoveryChatCurrent(chatId)) return;
-        if (kind === "summary") await onResend();
       }
       if (!isJobRecoveryChatCurrent(chatId)) return;
       await handler({
@@ -35172,6 +35313,9 @@ function defaultDecision(decision) {
     confirmLabel: "\u5207\u6362\u5230\u4E0B\u4E00\u7AEF\u70B9",
     cancelLabel: "\u505C\u6B62"
   });
+}
+function backgroundDecision() {
+  return Promise.resolve(false);
 }
 var SummaryCoordinator = class {
   store = new SummaryWorldbookStore();
@@ -35475,7 +35619,6 @@ var SummaryCoordinator = class {
     if (SillyTavern.getContext().chatId !== state.catalog.chatId || window.TavernHelper?.getChatWorldbookName("current") !== state.worldbookName) throw new Error("\u804A\u5929\u5DF2\u53D8\u5316\uFF0C\u672A\u6E05\u7406\u6062\u590D\u8349\u7A3F\u3002");
     this.pausedAutomatic.add(state.catalog.chatId);
     this.rerunAutomatic.delete(state.catalog.chatId);
-    await this.store.setAutoRun(state.worldbookName, false);
     await clearSummaryDraft(state, draft);
     this.supplements.delete(state.catalog.chatId);
     if (draft?.mode === "rebuild") this.rebuildConflicts.delete(`${state.catalog.namespaceId}:${draft.batch.id}`);
@@ -35570,9 +35713,14 @@ var SummaryCoordinator = class {
     if (!changed.length) return state;
     const marked = await this.store.invalidateBatches(state, changed, signal);
     signal?.throwIfAborted();
-    await this.compression.restoreBatch(marked, changed, false);
     this.emitProgress(marked);
     return marked;
+  }
+  async acknowledgeBatchSource(batchId) {
+    const state = await this.load();
+    const updated = await this.store.acknowledgeBatchSource(state, batchId);
+    this.emitProgress(updated);
+    return updated;
   }
   async setAutoRun(enabled) {
     const chatId = SillyTavern.getContext().chatId;
@@ -35613,7 +35761,7 @@ var SummaryCoordinator = class {
     const status = await this.compression.reconcile(updated);
     return { state: updated, status };
   }
-  runAutomatic(decide = defaultDecision) {
+  runAutomatic(decide = backgroundDecision) {
     const lockedChatId = SillyTavern.getContext().chatId;
     if (!lockedChatId || isChatReset(lockedChatId) || this.supplements.has(lockedChatId)) return Promise.resolve(null);
     const existing = this.activeRuns.get(lockedChatId);
@@ -35648,7 +35796,10 @@ var SummaryCoordinator = class {
     if (!isCurrent()) return;
     if (hasDraft) {
       if (options.automatic && !options.allowResend) return;
-      if (options.allowResend) this.resendPermission.set(chatId, options.automatic ? "automatic" : "manual");
+      if (options.allowResend) this.resendPermission.set(chatId, {
+        mode: options.automatic ? "automatic" : "manual",
+        onResend: options.onResend
+      });
       try {
         await this.resumeRecovery();
       } finally {
@@ -35664,10 +35815,11 @@ var SummaryCoordinator = class {
       await this.setAutoRun(true);
       if (!isCurrent()) return;
     }
+    const decide = options.automatic ? backgroundDecision : defaultDecision;
     await this.startRun(
       chatId,
-      (signal) => this.performAutomatic(chatId, defaultDecision, signal, true, options.automatic),
-      defaultDecision
+      (signal) => this.performAutomatic(chatId, decide, signal, true, options.automatic),
+      decide
     );
   }
   /** Re-runs index sync and batch overviews that an interrupted or failed run left unfinished. */
@@ -35733,12 +35885,9 @@ ${failures.join("\n")}`,
       if (!state.catalog.autoRun) throw new Error("\u81EA\u52A8\u603B\u7ED3\u5DF2\u5173\u95ED\uFF0C\u8BF7\u5148\u5F00\u542F\u81EA\u52A8\u603B\u7ED3\uFF0C\u6216\u4F7F\u7528\u624B\u52A8\u603B\u7ED3\u3002");
       if (await readSummaryDraft(state)) throw new Error("\u5B58\u5728\u672A\u5B8C\u6210\u7684\u603B\u7ED3\u8349\u7A3F\uFF0C\u8BF7\u660E\u786E\u9009\u62E9\u6062\u590D\u6216\u653E\u5F03\uFF1B\u6CA1\u6709\u542F\u52A8\u65B0\u8BF7\u6C42\u3002");
       if (this.finishCurrent.has(lockedChatId)) return state;
-      if (state.slices.some((slice) => slice.batch.state === "stale" && slice.batch.source?.kind !== "imported" && slice.batch.purpose !== "supplement")) {
-        throw new Error("\u5B58\u5728\u6E90\u6D88\u606F\u5DF2\u53D8\u5316\u7684\u5931\u6548\u6279\u6B21\uFF0C\u8BF7\u5148\u91CD\u5EFA\u6216\u5904\u7406\u5931\u6548\u6279\u6B21\uFF0C\u518D\u68C0\u67E5\u5F85\u5904\u7406\u6D88\u606F\u3002");
-      }
       this.pausedAutomatic.delete(lockedChatId);
     }
-    if (!state.catalog.autoRun || this.pausedAutomatic.has(lockedChatId) || await readSummaryDraft(state) || state.slices.some((slice) => slice.batch.state === "stale" && slice.batch.source?.kind !== "imported" && slice.batch.purpose !== "supplement")) {
+    if (!state.catalog.autoRun || this.pausedAutomatic.has(lockedChatId) || await readSummaryDraft(state)) {
       await this.compression.reconcile(state);
       return state;
     }
@@ -35775,13 +35924,12 @@ ${failures.join("\n")}`,
       if (limit > 0 && completedBatches >= limit) {
         this.pausedAutomatic.add(lockedChatId);
         this.rerunAutomatic.delete(lockedChatId);
-        state = await this.store.setAutoRun(state.worldbookName, false);
         this.emitProgress(state);
-        toastr.warning("\u5DF2\u8FBE\u5230\u81EA\u52A8\u603B\u7ED3\u6279\u6B21\u4E0A\u9650\uFF0C\u81EA\u52A8\u603B\u7ED3\u5DF2\u5173\u95ED\u3002\u5DF2\u5B8C\u6210\u7684\u5185\u5BB9\u548C\u68C0\u67E5\u70B9\u4FDD\u7559\u3002", "Echoes");
+        toastr.warning(`\u672C\u8F6E\u81EA\u52A8\u603B\u7ED3\u5DF2\u8FBE\u5230 ${limit} \u6279\u4E0A\u9650\uFF0C\u6682\u505C\u672C\u8F6E\u8FFD\u8D76\uFF08\u81EA\u52A8\u603B\u7ED3\u5F00\u5173\u4ECD\u4FDD\u6301\u5F00\u542F\uFF09\u3002`, "Echoes");
         await taskHealth.pause(
           "summary",
           lockedChatId,
-          `\u5DF2\u8FBE\u5230\u6BCF\u8F6E ${limit} \u6279\u7684\u81EA\u52A8\u603B\u7ED3\u4E0A\u9650\uFF0C\u81EA\u52A8\u603B\u7ED3\u5DF2\u5173\u95ED\u3002\u70B9\u51FB\u201C\u7EE7\u7EED\u201D\u4F1A\u91CD\u65B0\u5F00\u542F\u5E76\u63A5\u7740\u603B\u7ED3\u3002`
+          `\u5DF2\u8FBE\u5230\u6BCF\u8F6E ${limit} \u6279\u7684\u81EA\u52A8\u603B\u7ED3\u4E0A\u9650\uFF0C\u6682\u505C\u672C\u8F6E\u8FFD\u8D76\uFF08\u81EA\u52A8\u603B\u7ED3\u5F00\u5173\u4FDD\u6301\u5F00\u542F\uFF09\u3002\u70B9\u51FB\u201C\u7EE7\u7EED\u201D\u53EF\u63A5\u7740\u5904\u7406\u5269\u4F59\u6D88\u606F\u3002`
         );
         break;
       }
@@ -36637,8 +36785,8 @@ ${failures.join("\n")}`,
               await recordDraftJob(draft, index, previous);
               if (["failed", "cancelled", "ambiguous"].includes(previous.status)) {
                 const uncertainLegacyDispatch = previous.error?.code === UNCERTAIN_LEGACY_DISPATCH;
-                if (uncertainLegacyDispatch && resendPermission === "automatic") throw new JobFailedError(previous);
-                if ((!resendPermission || uncertainLegacyDispatch) && !await confirmAction({
+                if (uncertainLegacyDispatch && resendPermission?.mode === "automatic") throw new JobFailedError(previous);
+                if ((!resendPermission || uncertainLegacyDispatch) && previous.status === "ambiguous" && !await confirmAction({
                   title: `\u91CD\u8BD5\u5B50\u8BF7\u6C42 ${index + 1}\uFF1F`,
                   cost: true,
                   confirmLabel: "\u91CD\u8BD5",
@@ -36646,7 +36794,6 @@ ${failures.join("\n")}`,
 ${previous.error?.message ?? previous.message}
 \u5DF2\u53D1\u751F\u7684\u8D39\u7528\u4E0D\u4F1A\u64A4\u9500\uFF0C\u91CD\u65B0\u8BF7\u6C42\u4ECD\u8BA1\u5165\u539F\u9884\u7B97\u3002`
                 })) return null;
-                if (!previous.usage) throw new Error("\u540E\u53F0\u672A\u63D0\u4F9B\u539F\u4EFB\u52A1\u7528\u91CF\uFF0C\u4E0D\u80FD\u65E0\u4F9D\u636E\u91CD\u7F6E\u539F\u9884\u7B97\u3002\u8BF7\u6838\u5BF9\u4EFB\u52A1\u540E\u5904\u7406\u6062\u590D\u8349\u7A3F\u3002");
                 delete part.jobId;
                 await saveSummaryDraft(draft);
               }
@@ -36654,6 +36801,7 @@ ${previous.error?.message ?? previous.message}
             const remaining = part.jobId ? void 0 : remainingDraftBudget(draft, getSettings().taskBudget);
             const request = { ...initial, ...part.resumeAfterEndpointId ? { resumeAfterEndpointId: part.resumeAfterEndpointId } : {} };
             if (!part.jobId) {
+              await resendPermission?.onResend?.();
               part.submitting = true;
               await saveSummaryDraft(draft);
             }
@@ -37686,7 +37834,6 @@ var WorldbookMemoryStore = class {
   }
   async relocateCheckpoint(messageId) {
     await this.mutate((_entries, catalog) => {
-      catalog.automation.enabled = false;
       if (messageId === null) delete catalog.lastProcessedMessageId;
       else catalog.lastProcessedMessageId = messageId;
     });
@@ -38053,8 +38200,8 @@ async function prepareCleaningExtraction(state, settings, options, expectedSourc
 function checkpointStart(state, messages2) {
   const checkpoint = state.catalog.lastProcessedMessageId;
   if (!checkpoint) return 0;
-  const index = messages2.findIndex((message) => message.id === checkpoint);
-  if (index < 0) throw new ExtractionCheckpointMissingError(checkpoint);
+  const index = resolveCheckpointIndex(messages2, checkpoint);
+  if (index === null) throw new ExtractionCheckpointMissingError(checkpoint);
   return index + 1;
 }
 function extractionPendingMessageCount(state, messages2 = currentExtractionMessages()) {
@@ -38108,15 +38255,8 @@ async function automaticExtractionBatch(state, limit, messages2 = currentExtract
 async function manualExtractionBatch(state, limit, messages2 = currentExtractionMessages()) {
   const start = checkpointStart(state, messages2);
   const window2 = messages2.slice(start, start + limit);
-  let end = -1;
-  for (let index = window2.length - 1; index >= 0; index -= 1) {
-    if (window2[index]?.role === "user") {
-      end = index;
-      break;
-    }
-  }
-  if (end < 0) return null;
-  return buildSelection(state, "manual", window2.slice(0, end + 1));
+  if (window2.length === 0) return null;
+  return buildSelection(state, "manual", window2);
 }
 function resolvePromptBlocks(state) {
   return state.catalog.promptPreset.items.flatMap((item) => {
@@ -38309,24 +38449,33 @@ async function evaluateExtractionOperations(rawOperations, options) {
     options.signal?.throwIfAborted();
     const manual = options.manualIndexes?.has(index) === true;
     try {
-      const targetType = types2.get(operation.typeId);
-      const existingRow = operation.action !== "add" ? simulatedRows.find((row) => row.id === operation.rowId) : void 0;
-      const nextStatus = operation.action === "add" ? operation.status : operation.action === "update" ? operation.changes.status : void 0;
+      let effective = operation;
+      const targetType = types2.get(effective.typeId);
+      const existingRow = effective.action !== "add" ? simulatedRows.find((row) => row.id === effective.rowId) : void 0;
+      const nextStatus = effective.action === "add" ? effective.status : effective.action === "update" ? effective.changes.status : void 0;
       if (!manual && nextStatus === "permanent" && targetType && targetType.defaultStatus !== "permanent" && existingRow?.status !== "permanent") {
-        throw new Error(`\u81EA\u52A8\u63D0\u53D6\u4E0D\u5141\u8BB8\u5728\u975E\u5E38\u9A7B\u8868\u201C${targetType.name}\u201D\u4E0A\u5C06\u6761\u76EE\u72B6\u6001\u8BBE\u4E3A permanent\uFF1B\u8BF7\u6539\u7528 ${targetType.defaultStatus} \u6216\u624B\u52A8\u4FEE\u6539\u3002`);
+        effective = effective.action === "add" ? { ...effective, status: targetType.defaultStatus } : effective.action === "update" ? { ...effective, changes: { ...effective.changes, status: targetType.defaultStatus } } : effective;
       }
-      const attributes = operation.action === "add" ? operation.continuity : operation.action === "update" ? operation.changes.continuity : void 0;
-      if (attributes && !options.extractAttributes && !manual) throw new Error("\u65F6\u95F4\u4E0E\u8BA4\u77E5\u5C5E\u6027\u63D0\u53D6\u672A\u542F\u7528\u3002");
-      if (operation.action !== "add" && !manual && options.contextPolicy?.enabled && !selectedIds.has(operation.rowId)) {
+      const attributes = effective.action === "add" ? effective.continuity : effective.action === "update" ? effective.changes.continuity : void 0;
+      if (attributes && !options.extractAttributes && !manual) {
+        if (effective.action === "add") {
+          const { continuity: _ignored, ...rest } = effective;
+          effective = rest;
+        } else if (effective.action === "update") {
+          const { continuity: _ignored, ...restChanges } = effective.changes;
+          effective = { ...effective, changes: restChanges };
+        }
+      }
+      if (effective.action !== "add" && !manual && options.contextPolicy?.enabled && !selectedIds.has(effective.rowId)) {
         throw new Error("\u8BE5\u8BB0\u5F55\u672A\u63D0\u4F9B\u5B8C\u6574\u8BE6\u60C5\uFF1B\u8BF7\u6269\u5927\u5199\u8868\u4E0A\u4E0B\u6587\u6216\u624B\u52A8\u5904\u7406\uFF0C\u672A\u4FEE\u6539\u6216\u5220\u9664\u8BE5\u8BB0\u5F55\u3002");
       }
-      const name = operation.action === "add" ? operation.dataName : operation.action === "update" ? operation.changes.dataName : void 0;
+      const name = effective.action === "add" ? effective.dataName : effective.action === "update" ? effective.changes.dataName : void 0;
       const nameCollision = name ? extractionNameCollision(
         identityRows,
         options.types,
-        operation.typeId,
+        effective.typeId,
         name,
-        operation.action === "update" ? operation.rowId : void 0,
+        effective.action === "update" ? effective.rowId : void 0,
         aliasIndex
       ) : void 0;
       if (name && nameCollision) {
@@ -38334,15 +38483,15 @@ async function evaluateExtractionOperations(rawOperations, options) {
         throw new Error(`\u540D\u79F0\u6216\u5DF2\u58F0\u660E\u522B\u540D\u5DF2\u5B58\u5728\uFF1A${name}\u3002\u8BF7\u6838\u5BF9\u8EAB\u4EFD\uFF0C\u672A\u81EA\u52A8\u5408\u5E76\u5B9E\u4F53\uFF08\u51B2\u7A81\u6761\u76EE\uFF1A\u201C${nameCollision.dataName}\u201D${detailNote}\uFF09\u3002`);
       }
       const aliasesToCheck = (() => {
-        if (operation.action === "add") {
+        if (effective.action === "add") {
           const preview2 = {
-            ...operation.aliases ? { aliases: operation.aliases } : {},
+            ...effective.aliases ? { aliases: effective.aliases } : {},
             id: "",
-            typeId: operation.typeId,
-            dataName: operation.dataName,
-            keywords: operation.keywords,
-            status: operation.status,
-            values: operation.values,
+            typeId: effective.typeId,
+            dataName: effective.dataName,
+            keywords: effective.keywords,
+            status: effective.status,
+            values: effective.values,
             enabled: true,
             source: { kind: "extraction", messageIds: [] },
             revision: 1,
@@ -38351,17 +38500,17 @@ async function evaluateExtractionOperations(rawOperations, options) {
           };
           return declaredAliases(preview2, options.types, options.businessRegex);
         }
-        if (operation.action === "update") {
-          if (!existingRow) return operation.changes.aliases ?? [];
+        if (effective.action === "update") {
+          if (!existingRow) return effective.changes.aliases ?? [];
           const previousSet = new Set(
             declaredAliases(existingRow, options.types, options.businessRegex).map((item) => item.trim().toLocaleLowerCase())
           );
           const mergedPreview = {
             ...existingRow,
-            ...operation.changes.aliases ? { aliases: operation.changes.aliases } : {},
-            values: { ...existingRow.values, ...operation.changes.values ?? {} }
+            ...effective.changes.aliases ? { aliases: effective.changes.aliases } : {},
+            values: { ...existingRow.values, ...effective.changes.values ?? {} }
           };
-          const explicitSet = new Set((operation.changes.aliases ?? []).map((item) => item.trim().toLocaleLowerCase()));
+          const explicitSet = new Set((effective.changes.aliases ?? []).map((item) => item.trim().toLocaleLowerCase()));
           return declaredAliases(mergedPreview, options.types, options.businessRegex).filter((alias) => {
             const normalized = alias.trim().toLocaleLowerCase();
             return explicitSet.has(normalized) || !previousSet.has(normalized);
@@ -38372,17 +38521,17 @@ async function evaluateExtractionOperations(rawOperations, options) {
       const aliasCollision = aliasesToCheck?.map((alias) => extractionNameCollision(
         identityRows,
         options.types,
-        operation.typeId,
+        effective.typeId,
         alias,
-        operation.action === "update" ? operation.rowId : void 0,
+        effective.action === "update" ? effective.rowId : void 0,
         aliasIndex
       )).find(Boolean);
       if (aliasCollision) {
         throw new Error(`\u522B\u540D\u4E0E\u5DF2\u6709\u5B9E\u4F53\u51B2\u7A81\uFF0C\u8BF7\u4EBA\u5DE5\u6838\u5BF9\uFF0C\u672A\u81EA\u52A8\u5408\u5E76\uFF08\u51B2\u7A81\u6761\u76EE\uFF1A\u201C${aliasCollision.dataName}\u201D\uFF09\u3002`);
       }
-      validateOperation(operation, types2, simulatedRows, options.messageIds, options.rows, nextPendingId, identityRows);
-      operations.push(operation);
-      reviewItems.push({ index, state: "valid", operation });
+      validateOperation(effective, types2, simulatedRows, options.messageIds, options.rows, nextPendingId, identityRows);
+      operations.push(effective);
+      reviewItems.push({ index, state: "valid", operation: effective });
     } catch (error62) {
       const reason = error62 instanceof Error ? error62.message : String(error62);
       rejectedOperations.push({ operation, reason });
@@ -38524,27 +38673,13 @@ var ExtractionCoordinator = class {
     const replace = await hasActiveJob("extraction", chatId);
     if (!isCurrent()) return;
     const knownMode = cleaning ? "cleaning" : review?.prepared.batch.mode ?? (replace ? this.rememberedModes.get(chatId) : trace?.batch?.mode);
-    if (replace && !knownMode) throw new Error("\u65E0\u6CD5\u6838\u9A8C\u65E7\u4EFB\u52A1\u7684\u63D0\u53D6\u6A21\u5F0F\uFF0C\u672A\u91CD\u8BD5\u3002\u8BF7\u5148\u68C0\u67E5\u540E\u53F0\u4EFB\u52A1\u3002");
     const mode = knownMode ?? "manual";
     if (mode === "cleaning") this.verifyCleaningRetry(chatId, cleaning);
-    if (replace && !await confirmAction({
-      title: "\u653E\u5F03\u65E7\u7ED3\u679C\u5E76\u91CD\u65B0\u63D0\u53D6\uFF1F",
-      cost: true,
-      message: "\u65E7\u4EFB\u52A1\u5C06\u5148\u88AB\u67E5\u8BE2\uFF1B\u4ECD\u5728\u8FD0\u884C\u65F6\u4F1A\u8BF7\u6C42\u505C\u6B62\u3002\u5DF2\u5B8C\u6210\u6216\u65E0\u6CD5\u6838\u9A8C\u7684\u7ED3\u679C\u5C06\u88AB\u653E\u5F03\uFF0C\u91CD\u65B0\u63D0\u4EA4\u53EF\u80FD\u518D\u6B21\u8BA1\u8D39\u3002",
-      confirmLabel: "\u91CD\u65B0\u63D0\u53D6"
-    })) return;
     if (!isCurrent()) return;
-    if (mode === "cleaning") this.verifyCleaningRetry(chatId, cleaning);
     this.reviews.delete(chatId);
     this.pauses.delete(chatId);
     this.emit(true);
-    await this.start(mode, true, {
-      ...recovery,
-      expectedChatId: chatId,
-      replace,
-      allowResend: replace,
-      requireMatchingIdentity: mode === "cleaning"
-    });
+    await this.start(mode, true, { ...recovery, expectedChatId: chatId, replace: true, allowResend: true });
   }
   /** Retry entry used by task health. Automatic retries still respect the automation switch. */
   async recoverAutomatic(options) {
@@ -38939,7 +39074,7 @@ var ExtractionCoordinator = class {
       if (result.outcome === "decision_required" && result.decisionRequired) {
         signal.throwIfAborted();
         const decision = result.decisionRequired;
-        const proceed = Boolean(decision.nextEndpointId) && await confirmAction({
+        const proceed = prepared2.batch.mode !== "auto" && Boolean(decision.nextEndpointId) && await confirmAction({
           title: "\u7ED3\u6784\u5316\u63D0\u53D6\u7ED3\u679C\u4E0D\u786E\u5B9A",
           message: decision.message,
           cost: true,
@@ -38949,7 +39084,7 @@ var ExtractionCoordinator = class {
         signal.throwIfAborted();
         if (reused || prepared2.batch.mode === "cleaning") guard();
         if (!proceed) {
-          const reason = "\u7528\u6237\u505C\u6B62\u4E86\u4E0D\u786E\u5B9A\u7ED3\u679C\u7EED\u63A5\uFF1B\u672C\u9875\u9762\u4F1A\u8BDD\u5185\u4E0D\u4F1A\u81EA\u52A8\u91CD\u8BD5\u3002";
+          const reason = "\u7ED3\u6784\u5316\u63D0\u53D6\u7AEF\u70B9\u54CD\u5E94\u4E0D\u786E\u5B9A\uFF0C\u5DF2\u4FDD\u7559\u68C0\u67E5\u70B9\u5E76\u6682\u505C\u3002";
           this.pauses.set(prepared2.request.chatId, reason);
           this.traces.set(prepared2.request.chatId, {
             chatId: prepared2.request.chatId,
@@ -38975,8 +39110,10 @@ var ExtractionCoordinator = class {
       }
       signal.throwIfAborted();
       const reviewItems = result.reviewItems;
-      if (prepared2.batch.mode === "cleaning" || reviewItems.some((item) => item.state === "rejected")) {
-        const cleaningHasRejections = prepared2.batch.mode === "cleaning" && reviewItems.some((item) => item.state === "rejected");
+      const rejectedCount = reviewItems.filter((item) => item.state === "rejected").length;
+      const needsManualReview = prepared2.batch.mode === "cleaning" || rejectedCount > 0 && result.operations.length === 0;
+      if (needsManualReview) {
+        const cleaningHasRejections = prepared2.batch.mode === "cleaning" && rejectedCount > 0;
         const review = {
           chatId: prepared2.request.chatId,
           worldbookName: state.worldbookName,
@@ -38988,7 +39125,7 @@ var ExtractionCoordinator = class {
           createdAt: (/* @__PURE__ */ new Date()).toISOString()
         };
         this.reviews.set(prepared2.request.chatId, review);
-        const reviewMessage = prepared2.batch.mode === "cleaning" ? reviewItems.length === 0 ? "\u6A21\u578B\u672A\u63D0\u51FA\u4EFB\u4F55\u6E05\u6D17\u64CD\u4F5C\uFF0C\u73B0\u6709\u8BB0\u5FC6\u4FDD\u6301\u4E0D\u53D8\u3002" : cleaningHasRejections ? "\u6E05\u6D17\u5305\u542B\u65E0\u6548\u64CD\u4F5C\uFF0C\u672A\u81EA\u52A8\u52FE\u9009\u4EFB\u4F55\u64CD\u4F5C\uFF1B\u8BF7\u6838\u5BF9\u6574\u5408\u5185\u5BB9\u548C\u5BF9\u5E94\u5220\u9664\u9879\u3002" : "\u8BB0\u5FC6\u6E05\u6D17\u7ED3\u679C\u7B49\u5F85\u5BA1\u6838\uFF1B\u63D0\u4EA4\u540E\u4E0D\u4F1A\u79FB\u52A8\u6B63\u5E38\u63D0\u53D6\u68C0\u67E5\u70B9\u3002" : "\u6279\u6B21\u5305\u542B\u65E0\u6548\u64CD\u4F5C\uFF0C\u7B49\u5F85\u4EBA\u5DE5\u5BA1\u6838\u3002";
+        const reviewMessage = prepared2.batch.mode === "cleaning" ? reviewItems.length === 0 ? "\u6A21\u578B\u672A\u63D0\u51FA\u4EFB\u4F55\u6E05\u6D17\u64CD\u4F5C\uFF0C\u73B0\u6709\u8BB0\u5FC6\u4FDD\u6301\u4E0D\u53D8\u3002" : cleaningHasRejections ? "\u6E05\u6D17\u5305\u542B\u65E0\u6548\u64CD\u4F5C\uFF0C\u672A\u81EA\u52A8\u52FE\u9009\u4EFB\u4F55\u64CD\u4F5C\uFF1B\u8BF7\u6838\u5BF9\u6574\u5408\u5185\u5BB9\u548C\u5BF9\u5E94\u5220\u9664\u9879\u3002" : "\u8BB0\u5FC6\u6E05\u6D17\u7ED3\u679C\u7B49\u5F85\u5BA1\u6838\uFF1B\u63D0\u4EA4\u540E\u4E0D\u4F1A\u79FB\u52A8\u6B63\u5E38\u63D0\u53D6\u68C0\u67E5\u70B9\u3002" : "\u672C\u6279\u6240\u6709\u63D0\u53D6\u64CD\u4F5C\u5747\u672A\u901A\u8FC7\u6821\u9A8C\uFF0C\u7B49\u5F85\u4EBA\u5DE5\u5BA1\u6838\u3002";
         this.pauses.set(prepared2.request.chatId, reviewMessage);
         if (prepared2.batch.mode !== "cleaning") await taskHealth.pause("extraction", prepared2.request.chatId, reviewMessage);
         this.traces.set(prepared2.request.chatId, {
@@ -38999,7 +39136,7 @@ var ExtractionCoordinator = class {
           startedAt,
           completedAt: (/* @__PURE__ */ new Date()).toISOString(),
           applied: 0,
-          rejected: reviewItems.filter((item) => item.state === "rejected").length,
+          rejected: rejectedCount,
           attempts,
           message: reviewMessage
         });
@@ -39023,6 +39160,10 @@ var ExtractionCoordinator = class {
       this.rememberedModes.delete(chatId);
       this.pauses.delete(prepared2.request.chatId);
       await taskHealth.succeed("extraction", prepared2.request.chatId);
+      const skippedNote = rejectedCount > 0 ? `\uFF08\u5DF2\u8DF3\u8FC7 ${rejectedCount} \u6761\u65E0\u6548\u64CD\u4F5C\uFF09` : "";
+      if (rejectedCount > 0 && typeof toastr !== "undefined") {
+        toastr.warning(`\u7ED3\u6784\u5316\u63D0\u53D6\u5DF2\u63D0\u4EA4 ${result.operations.length} \u6761\u6709\u6548\u64CD\u4F5C\uFF0C\u8DF3\u8FC7 ${rejectedCount} \u6761\u65E0\u6548\u64CD\u4F5C\u3002`, "Echoes \u7ED3\u6784\u5316\u8BB0\u5FC6");
+      }
       this.traces.set(prepared2.request.chatId, {
         chatId: prepared2.request.chatId,
         worldbookName: state.worldbookName,
@@ -39031,9 +39172,9 @@ var ExtractionCoordinator = class {
         startedAt,
         completedAt: (/* @__PURE__ */ new Date()).toISOString(),
         applied: result.operations.length,
-        rejected: 0,
+        rejected: rejectedCount,
         attempts,
-        message: `\u5DF2\u63D0\u4EA4\uFF1A\u65B0\u589E ${summary.added}\uFF0C\u4FEE\u6539 ${summary.updated}\uFF0C\u5220\u9664 ${summary.deleted}\u3002`
+        message: `\u5DF2\u63D0\u4EA4\uFF1A\u65B0\u589E ${summary.added}\uFF0C\u4FEE\u6539 ${summary.updated}\uFF0C\u5220\u9664 ${summary.deleted}\u3002${skippedNote}`
       });
       this.emit(true);
       return "committed";
@@ -39069,7 +39210,6 @@ init_client();
 init_chat_reset_state();
 
 // src/extension/recall-query.ts
-init_crypto_compat();
 function messages(chat) {
   const seen = /* @__PURE__ */ new Set();
   return chat.flatMap((message, index) => {
@@ -39184,38 +39324,10 @@ async function authoritativeRecallHits(hits, sources2) {
     if (!source) return reject("source_unavailable", "\u7D22\u5F15\u5BF9\u5E94\u7684\u6765\u6E90\u672A\u52A0\u8F7D", "\u68C0\u67E5\u53EC\u56DE\u6765\u6E90\u7ED1\u5B9A");
     if (hit.document.sourceType !== "chat_summary") return reject("source_type", "\u7D22\u5F15\u4E0D\u662F\u603B\u7ED3\u5207\u7247", "\u68C0\u67E5\u6765\u6E90\u96C6\u5408\u7ED1\u5B9A");
     if (!slice) return reject("slice_missing", "\u4E16\u754C\u4E66\u4E2D\u5DF2\u4E0D\u5B58\u5728\u8BE5\u5207\u7247\uFF0C\u7D22\u5F15\u4ECD\u6709\u6B8B\u7559", "\u5728\u6765\u6E90\u804A\u5929\u4FEE\u590D\u603B\u7ED3\u7D22\u5F15");
-    if (slice.batch.state === "stale") return reject("slice_stale", "\u539F\u6D88\u606F\u5DF2\u53D8\u5316\uFF0C\u8BE5\u5207\u7247\u5DF2\u5931\u6548", "\u91CD\u65B0\u603B\u7ED3\u8BE5\u6279\u6B21");
     if (slice.continuity?.validity === "superseded") return reject("slice_superseded", "\u8BE5\u5207\u7247\u5DF2\u88AB\u66F4\u6B63\u53D6\u4EE3", "\u4FDD\u6301\u6392\u9664\uFF0C\u4E0D\u4F5C\u4E3A\u5F53\u524D\u4E8B\u5B9E\u6CE8\u5165");
-    const expectedHash = await summaryRetrievalContentHash(slice);
-    if (hit.document.text !== summaryRetrievalText(slice)) {
-      return reject(
-        "retrieval_text",
-        "\u7D22\u5F15\u6587\u672C\u4E0E\u5F53\u524D\u6807\u9898\u3001\u65F6\u95F4\u6233\u6216\u68C0\u7D22\u8868\u793A\u4E0D\u4E00\u81F4",
-        "\u5728\u6765\u6E90\u804A\u5929\u540C\u6B65\u8BE5\u5207\u7247\u6216\u4FEE\u590D\u603B\u7ED3\u7D22\u5F15",
-        { expectedHash, indexedHash: hit.document.contentHash }
-      );
-    }
-    if (hit.document.contentHash !== expectedHash) {
-      return reject(
-        "content_hash",
-        "\u7D22\u5F15\u6587\u672C\u6307\u7EB9\u4E0D\u4E00\u81F4",
-        "\u5728\u6765\u6E90\u804A\u5929\u4FEE\u590D\u603B\u7ED3\u7D22\u5F15",
-        { expectedHash, indexedHash: hit.document.contentHash }
-      );
-    }
-    if (typeof hit.document.metadata.bodyHash === "string") {
-      const bodyHash = await sha256Hex(slice.content);
-      if (hit.document.metadata.bodyHash !== bodyHash) {
-        return reject(
-          "body_hash",
-          "\u5207\u7247\u6B63\u6587\u5DF2\u53D8\u5316\uFF0C\u4F46\u7D22\u5F15\u4ECD\u8BB0\u5F55\u65E7\u6B63\u6587",
-          "\u5728\u6765\u6E90\u804A\u5929\u540C\u6B65\u8BE5\u5207\u7247\u6216\u4FEE\u590D\u603B\u7ED3\u7D22\u5F15",
-          { expectedHash: bodyHash, indexedHash: hit.document.metadata.bodyHash }
-        );
-      }
-    }
     sliceByDocumentId.set(hit.document.documentId, slice);
-    return hit;
+    const liveText = summaryRetrievalText(slice);
+    return hit.document.text === liveText ? hit : { ...hit, document: { ...hit.document, text: liveText } };
   }));
   return {
     hits: validated.filter((hit) => Boolean(hit)),
@@ -39360,15 +39472,7 @@ function assertPath(path) {
     }
   }
 }
-function assertOperations(operations, evidenceMessageIds) {
-  for (const [index, operation] of operations.entries()) {
-    assertPath(operation.path);
-    if (operation.evidenceMessageIds.length === 0 || operation.evidenceMessageIds.some((id) => !evidenceMessageIds.has(id))) {
-      throw new StatusValidationError(`Operation ${index + 1} cites evidence outside this update.`);
-    }
-  }
-}
-function statusSlot(container, segment, path, writing) {
+function statusSlot(container, segment, path, writing, clampWriteIndex = false) {
   if (!Array.isArray(container)) {
     return {
       value: Object.hasOwn(container, segment) ? container[segment] : void 0,
@@ -39384,7 +39488,8 @@ function statusSlot(container, segment, path, writing) {
     if (!writing && segment === "-") {
       throw new StatusValidationError(`The append marker cannot be deleted: ${path.join(".")}.`);
     }
-    const index2 = segment === "-" ? container.length : Number(segment);
+    const rawIndex = segment === "-" ? container.length : Number(segment);
+    const index2 = writing && clampWriteIndex && Number.isSafeInteger(rawIndex) && rawIndex > container.length ? container.length : rawIndex;
     if (!Number.isSafeInteger(index2) || index2 > container.length || !writing && index2 === container.length) {
       if (!writing) return void 0;
       throw new StatusValidationError(`Status list index is out of range: ${path.join(".")}.`);
@@ -39424,7 +39529,7 @@ function statusSlot(container, segment, path, writing) {
     }
   };
 }
-function setAtPath(root, path, value) {
+function setAtPath(root, path, value, clampWriteIndex = false) {
   let cursor = root;
   let parent;
   for (const [index, segment] of path.entries()) {
@@ -39433,7 +39538,7 @@ function setAtPath(root, path, value) {
       parent.set(list2);
       cursor = list2;
     }
-    const slot = statusSlot(cursor, segment, path.slice(0, index + 1), true);
+    const slot = statusSlot(cursor, segment, path.slice(0, index + 1), true, clampWriteIndex);
     if (index === path.length - 1) {
       slot.set(structuredClone(value));
       return;
@@ -39585,17 +39690,11 @@ function validateStatusState(state, previousState, validation, changedOnly = fal
   }
   for (const rule of validation.rules) validateRule(state, previousState, rule, changedOnly);
 }
-function applyStatusOperations(options) {
-  assertOperations(options.operations, new Set(options.evidenceMessageIds));
-  const next = structuredClone(options.baseState);
-  for (const operation of options.operations) {
-    if (operation.op === "set") setAtPath(next, operation.path, operation.value);
-    else deleteAtPath(next, operation.path);
-  }
-  for (const rule of options.validation.rules) {
+function coerceDeclaredTypes(next, baseState, validation) {
+  for (const rule of validation.rules) {
     for (const { path, value } of matchValues(next, rule.path)) {
       if (typeof value !== "string") continue;
-      const old = matchValues(options.baseState, path)[0]?.value;
+      const old = matchValues(baseState, path)[0]?.value;
       if (value === old) continue;
       const text = value.trim();
       if (rule.type === "number" && /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(text) && Number.isFinite(Number(text))) setAtPath(next, path, Number(text));
@@ -39604,8 +39703,36 @@ function applyStatusOperations(options) {
       }
     }
   }
-  validateStatusState(next, options.baseState, options.validation, true);
-  return next;
+}
+function applyStatusOperationsResilient(options) {
+  const evidence = new Set(options.evidenceMessageIds);
+  let current = structuredClone(options.baseState);
+  const applied = [];
+  const skipped = [];
+  let firstError;
+  for (const operation of options.operations) {
+    const candidate = structuredClone(current);
+    try {
+      assertPath(operation.path);
+      if (operation.evidenceMessageIds.length === 0 || operation.evidenceMessageIds.some((id) => !evidence.has(id))) {
+        throw new StatusValidationError("Operation cites evidence outside this update.");
+      }
+      if (operation.op === "set") setAtPath(candidate, operation.path, operation.value, true);
+      else deleteAtPath(candidate, operation.path);
+      coerceDeclaredTypes(candidate, options.baseState, options.validation);
+      validateStatusState(candidate, options.baseState, options.validation, true);
+      current = candidate;
+      applied.push(operation);
+    } catch (error62) {
+      const reason = error62 instanceof Error ? error62.message : String(error62);
+      if (!firstError && error62 instanceof StatusValidationError) firstError = error62;
+      skipped.push({ operation, reason });
+    }
+  }
+  if (options.operations.length > 0 && applied.length === 0 && firstError) {
+    throw firstError;
+  }
+  return { state: current, applied, skipped };
 }
 function canonical2(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
@@ -40099,11 +40226,25 @@ ${description}` : "");
 }
 function selectStatusSourceMessages(options) {
   const all = currentStatusMessages();
-  let baseIndex = options.baseSnapshot ? all.find((message) => message.id === options.baseSnapshot.targetMessageId)?.messageIndex ?? -1 : -1;
-  if (options.baseSnapshot && (baseIndex < 0 || baseIndex >= options.targetMessageIndex)) {
-    throw new Error("\u72B6\u6001\u5FEB\u7167\u7684\u6765\u6E90\u697C\u5C42\u5DF2\u5931\u6548\uFF0C\u8BF7\u5148\u68C0\u67E5\u6216\u6062\u590D\u72B6\u6001\u5FEB\u7167\u3002");
-  }
-  if (!options.baseSnapshot) {
+  let baseIndex = -1;
+  if (options.baseSnapshot) {
+    if (options.baseMessageIndex !== void 0 && options.baseMessageIndex !== null && Number.isInteger(options.baseMessageIndex) && options.baseMessageIndex >= 0 && options.baseMessageIndex < options.targetMessageIndex) {
+      baseIndex = options.baseMessageIndex;
+    } else {
+      const matched = all.find((message) => message.id === options.baseSnapshot.targetMessageId)?.messageIndex ?? -1;
+      if (matched >= 0 && matched < options.targetMessageIndex) {
+        baseIndex = matched;
+      } else {
+        for (let index = all.length - 1; index >= 0; index -= 1) {
+          const message = all[index];
+          if (message.messageIndex < options.targetMessageIndex && message.role === "assistant") {
+            baseIndex = message.messageIndex;
+            break;
+          }
+        }
+      }
+    }
+  } else {
     for (let index = all.length - 1; index >= 0; index -= 1) {
       const message = all[index];
       if (message.messageIndex < options.targetMessageIndex && message.role === "assistant") {
@@ -40217,8 +40358,14 @@ function planStatusInjection(catalog, state) {
   const text = renderStatusInjection(catalog, state).trim();
   const tokens = estimateInjectionTokens(text);
   const limit = Math.max(0, catalog.profile.injection.maxTokens ?? 0);
-  const blocked2 = limit > 0 && tokens > limit;
-  return { text, tokens, limit, blocked: blocked2, warning: blocked2 || tokens > (limit > 0 ? limit * 0.8 : STATUS_SIZE_WARNING_TOKENS) };
+  const overLimit = limit > 0 && tokens > limit;
+  return {
+    text,
+    tokens,
+    limit,
+    blocked: false,
+    warning: overLimit || tokens > (limit > 0 ? limit * 0.8 : STATUS_SIZE_WARNING_TOKENS)
+  };
 }
 function renderStatusInjection(catalog, state, template2 = catalog.profile.injection.template) {
   const yaml = renderStatusYaml(state);
@@ -40331,13 +40478,6 @@ var StatusAutomation = class {
         toastr.error(error62 instanceof Error ? error62.message : String(error62), "Echoes \u72B6\u6001\u66F4\u65B0\u5931\u8D25");
       });
     });
-    const changed = (messageId) => {
-      if (isPreparingContext() || !isLatestAssistant(messageId)) return;
-      const chatId = SillyTavern.getContext().chatId;
-      if (chatId) this.unfinished.add(chatId);
-    };
-    events?.on("message_edited", changed);
-    events?.on("message_swiped", changed);
   }
 };
 var statusAutomation = new StatusAutomation();
@@ -40353,13 +40493,15 @@ var MAIN_GENERATION_TYPES = /* @__PURE__ */ new Set(["chat", "normal", "continue
 function sleep3(durationMs) {
   return new Promise((resolve) => setTimeout(resolve, durationMs));
 }
-async function waitForJob3(job, onProgress) {
+async function waitForJob3(job, onProgress, signal) {
   const deadline = Date.now() + 2 * 60 * 6e4;
   let current = job;
   onProgress(current);
   while (!TERMINAL_STATES3.has(current.status) && Date.now() < deadline) {
+    signal?.throwIfAborted();
     await sleep3(600);
-    current = await getJobWithRetry(current.id, void 0, deadline);
+    signal?.throwIfAborted();
+    current = await getJobWithRetry(current.id, signal, deadline);
     assertJobIdentity(current, "status", job.id);
     onProgress(current);
   }
@@ -40367,8 +40509,9 @@ async function waitForJob3(job, onProgress) {
   if (current.status !== "succeeded" || !current.result) throw new JobFailedError(current);
   return current;
 }
-function decideAmbiguous(decision) {
+function decideAmbiguous(decision, origin) {
   if (!decision.nextEndpointId) return Promise.resolve(false);
+  if (origin === "auto") return Promise.resolve(false);
   return confirmAction({
     title: "\u72B6\u6001\u66F4\u65B0\u7ED3\u679C\u4E0D\u786E\u5B9A",
     message: decision.message,
@@ -40393,6 +40536,8 @@ var StatusCoordinator = class {
   worldbook = new StatusWorldbookStore();
   snapshots = new StatusSnapshotStore();
   pending = /* @__PURE__ */ new Map();
+  controls = /* @__PURE__ */ new Map();
+  activeJobIds = /* @__PURE__ */ new Map();
   rerunOrigins = /* @__PURE__ */ new Map();
   traces = /* @__PURE__ */ new Map();
   lastInjection = null;
@@ -40455,9 +40600,25 @@ var StatusCoordinator = class {
   }
   prepareChatReset(chatId) {
     invalidateStatusTasks();
+    this.controls.get(chatId)?.abort(new DOMException("Chat reset.", "AbortError"));
+    this.controls.delete(chatId);
+    this.activeJobIds.delete(chatId);
     this.rerunOrigins.delete(chatId);
     this.traces.delete(chatId);
     this.progress.delete(chatId);
+  }
+  async stop(chatId = SillyTavern.getContext().chatId ?? "") {
+    if (!chatId) return;
+    this.rerunOrigins.delete(chatId);
+    const jobId = this.activeJobIds.get(chatId);
+    this.controls.get(chatId)?.abort(new DOMException("Status update cancelled by user.", "AbortError"));
+    this.controls.delete(chatId);
+    this.activeJobIds.delete(chatId);
+    await taskHealth.succeed("status", chatId);
+    if (jobId) {
+      await echoesApi.cancelJob(jobId).catch(() => void 0);
+    }
+    this.emit();
   }
   runAutomatic(recovery = {}) {
     const chatId = SillyTavern.getContext().chatId;
@@ -40486,14 +40647,15 @@ var StatusCoordinator = class {
     return this.startUpdate("manual", chatId, true);
   }
   writeProtection(state, revision2) {
-    const fingerprint = (value) => JSON.stringify([
-      value.catalog.chatId,
-      value.catalog.namespaceId,
-      value.catalog.enabled,
-      value.catalog.autoUpdate,
-      value.catalog.profile,
-      value.catalog.customVariables
-    ]);
+    const fingerprint = (value) => {
+      const { injection: _injection, updatedAt: _updatedAt, ...coreProfile } = value.catalog.profile;
+      return JSON.stringify([
+        value.catalog.chatId,
+        value.catalog.namespaceId,
+        value.catalog.enabled,
+        coreProfile
+      ]);
+    };
     const expected = fingerprint(state);
     const guard = () => {
       if (statusTaskRevision() !== revision2 || !isJobRecoveryChatCurrent(state.catalog.chatId) || window.TavernHelper?.getChatWorldbookName("current") !== state.worldbookName) {
@@ -40541,6 +40703,7 @@ var StatusCoordinator = class {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const { originalMessages: sourceMessages } = selectStatusSourceMessages({
       baseSnapshot: previous,
+      baseMessageIndex: previousRecord?.messageIndex,
       targetMessageIndex: targetIndex
     });
     const snapshot = {
@@ -40573,7 +40736,11 @@ var StatusCoordinator = class {
       ...protection,
       validateBeforeWrite: async () => {
         await protection.validateBeforeWrite();
-        const current = selectStatusSourceMessages({ baseSnapshot: previous, targetMessageIndex: targetIndex });
+        const current = selectStatusSourceMessages({
+          baseSnapshot: previous,
+          baseMessageIndex: previousRecord?.messageIndex,
+          targetMessageIndex: targetIndex
+        });
         if (await statusSourceHash(current.originalMessages) !== snapshot.sourceHash) throw new StatusSnapshotConflictError();
       },
       guard
@@ -40614,7 +40781,7 @@ var StatusCoordinator = class {
       if (!isCurrent() || !state.catalog.enabled) return;
       const pending = this.pending.get(ownership.chatId);
       if (pending) {
-        const timeoutMs = Math.min(6e4, state.catalog.profile.injection.maxWaitMs);
+        const timeoutMs = Math.min(1e4, state.catalog.profile.injection.maxWaitMs);
         const completed = await Promise.race([
           pending.then(() => true, () => false),
           sleep3(timeoutMs).then(() => false)
@@ -40627,18 +40794,15 @@ var StatusCoordinator = class {
       }
       const current = await this.generationState(state, generationType);
       if (!isCurrent()) return;
-      let blocked2 = null;
+      let oversized = null;
       await this.worldbook.writeInjection(state, (catalog) => {
         const plan = planStatusInjection(catalog, current);
-        if (plan.blocked) {
-          blocked2 = plan;
-          return "";
-        }
+        if (plan.limit > 0 && plan.tokens > plan.limit) oversized = plan;
         return plan.text;
       }, isCurrent);
-      const withheld = blocked2;
-      if (withheld && isCurrent()) {
-        toastr.warning(`\u5F53\u524D\u72B6\u6001\u7EA6 ${withheld.tokens} Token\uFF0C\u8D85\u8FC7\u6CE8\u5165\u4E0A\u9650 ${withheld.limit}\uFF0C\u672C\u6B21\u672A\u6CE8\u5165\u72B6\u6001\u3002\u8BF7\u5728\u201C\u72B6\u6001\u8BB0\u5FC6 \u2192 \u5F53\u524D\u201D\u6574\u7406\u72B6\u6001\uFF0C\u6216\u5728\u201C\u53EC\u56DE\u4E0E\u6CE8\u5165 \u2192 \u6CE8\u5165\u201D\u8C03\u9AD8\u4E0A\u9650\u3002`, "Echoes \u72B6\u6001\u8FC7\u5927");
+      const warned = oversized;
+      if (warned && isCurrent()) {
+        toastr.warning(`\u5F53\u524D\u72B6\u6001\u7EA6 ${warned.tokens} Token\uFF0C\u5DF2\u8D85\u8FC7\u63D0\u793A\u4E0A\u9650 ${warned.limit}\uFF08\u672C\u6B21\u4ECD\u6B63\u5E38\u6CE8\u5165\uFF0C\u5EFA\u8BAE\u5728\u201C\u72B6\u6001\u8BB0\u5FC6 \u2192 \u5F53\u524D\u201D\u6574\u7406\u72B6\u6001\uFF09\u3002`, "Echoes \u72B6\u6001\u504F\u5927");
       }
     } catch (error62) {
       if (isCurrent()) throw error62;
@@ -40671,7 +40835,11 @@ var StatusCoordinator = class {
   }
   startUpdate(origin, chatId, force = false, recovery = {}) {
     const revision2 = statusTaskRevision();
-    const operation = this.updateLatest(origin, chatId, force, recovery).finally(() => {
+    const control = new AbortController();
+    this.controls.set(chatId, control);
+    const operation = this.updateLatest(origin, chatId, force, { ...recovery, signal: control.signal }).finally(() => {
+      if (this.controls.get(chatId) === control) this.controls.delete(chatId);
+      this.activeJobIds.delete(chatId);
       if (this.pending.get(chatId) !== operation) return;
       this.finishTask(chatId, revision2);
     });
@@ -40769,13 +40937,13 @@ ${renderStatusYaml(before)}
       })).result;
       protection.guard();
       if (!result.decisionRequired) break;
-      if (!await decideAmbiguous(result.decisionRequired)) throw new Error("\u6574\u7406\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u5DF2\u4FDD\u7559\u539F\u72B6\u6001\u3002");
+      if (!await decideAmbiguous(result.decisionRequired, "manual")) throw new Error("\u6574\u7406\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u5DF2\u4FDD\u7559\u539F\u72B6\u6001\u3002");
       resumeAfterEndpointId = result.decisionRequired.failedEndpointId;
     }
     if (result.outcome !== "completed" || !result.state || !result.stateHash) {
       throw new Error("\u72B6\u6001\u670D\u52A1\u8FD4\u56DE\u7684\u6574\u7406\u7ED3\u679C\u4E0D\u5B8C\u6574\uFF0C\u672A\u4FEE\u6539\u72B6\u6001\u3002");
     }
-    const after = applyStatusOperations({
+    const { state: after } = applyStatusOperationsResilient({
       baseState: before,
       operations: result.operations,
       evidenceMessageIds: [evidence.id],
@@ -40876,6 +41044,19 @@ ${renderStatusYaml(before)}
       await taskHealth.succeed("status", lockedChatId);
       return snapshot;
     } catch (error62) {
+      if (recovery.signal?.aborted) {
+        this.rerunOrigins.delete(lockedChatId);
+        this.setTrace({
+          ...traceContext,
+          startedAt,
+          completedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          outcome: "discarded",
+          operationCount: 0,
+          attempts: [],
+          message: "\u7528\u6237\u5DF2\u505C\u6B62\u72B6\u6001\u66F4\u65B0\u3002"
+        });
+        return null;
+      }
       if (error62 instanceof StatusSnapshotConflictError || !isJobRecoveryChatCurrent(lockedChatId)) {
         this.rerunOrigins.delete(lockedChatId);
         this.setTrace({
@@ -40912,16 +41093,7 @@ ${renderStatusYaml(before)}
       await this.runAutomatic(recovery);
       return;
     }
-    const replace = await hasActiveJob("status", chatId);
-    if (!isCurrent()) return;
-    if (replace && !await confirmAction({
-      title: "\u653E\u5F03\u65E7\u7ED3\u679C\u5E76\u91CD\u65B0\u66F4\u65B0\u72B6\u6001\uFF1F",
-      cost: true,
-      message: "\u65E7\u4EFB\u52A1\u5C06\u5148\u88AB\u67E5\u8BE2\uFF1B\u4ECD\u5728\u8FD0\u884C\u65F6\u4F1A\u8BF7\u6C42\u505C\u6B62\u3002\u5DF2\u5B8C\u6210\u6216\u65E0\u6CD5\u6838\u9A8C\u7684\u7ED3\u679C\u5C06\u88AB\u653E\u5F03\uFF0C\u91CD\u65B0\u63D0\u4EA4\u53EF\u80FD\u518D\u6B21\u8BA1\u8D39\u3002",
-      confirmLabel: "\u91CD\u65B0\u66F4\u65B0"
-    })) return;
-    if (!isCurrent()) return;
-    await this.synchronize({ ...recovery, replace, allowResend: replace });
+    await this.synchronize({ ...recovery, replace: true, allowResend: true });
   }
   async performUpdateLatest(origin, startedAt, traceContext, force, recovery) {
     const revision2 = statusTaskRevision();
@@ -40964,6 +41136,7 @@ ${renderStatusYaml(before)}
     const prepared2 = await prepareStatusRequest({
       catalog: state.catalog,
       baseSnapshot: previous,
+      baseMessageIndex: previousRecord?.messageIndex,
       targetMessageIndex: targetIndex
     });
     protection.guard();
@@ -41032,15 +41205,16 @@ ${renderStatusYaml(before)}
       if (origin === "auto" && statusAutomation.targetIndex() !== targetIndex) return skip("\u7B49\u5F85 AI \u56DE\u590D\u751F\u6210\u5B8C\u6210\u540E\u66F4\u65B0\u72B6\u6001\u3002", false);
       const job = reused ?? await echoesApi.startStatusUpdate(frozen);
       assertJobIdentity(job, "status");
+      this.activeJobIds.set(state.catalog.chatId, job.id);
       await rememberActiveJob("status", state.catalog.chatId, identity, job.id);
       result = (await waitForJob3(job, (current) => {
         this.progress.set(state.catalog.chatId, current.message);
         this.emit();
-      })).result;
+      }, recovery.signal)).result;
       completedJob = { identity, id: job.id };
       protection.guard();
       if (!result.decisionRequired) break;
-      const proceed = await decideAmbiguous(result.decisionRequired);
+      const proceed = await decideAmbiguous(result.decisionRequired, origin);
       protection.guard();
       if (!proceed) {
         this.setTrace({
@@ -41066,7 +41240,7 @@ ${renderStatusYaml(before)}
       throw new Error("\u72B6\u6001\u670D\u52A1\u8FD4\u56DE\u7684\u7ED3\u679C\u7F3A\u5C11\u5B8C\u6210\u72B6\u6001\u6216\u72B6\u6001\u54C8\u5E0C\uFF0C\u672A\u4FEE\u6539\u72B6\u6001\u3002");
     }
     protection.guard();
-    const recomputed = applyStatusOperations({
+    const { state: recomputed } = applyStatusOperationsResilient({
       baseState,
       operations: result.operations,
       evidenceMessageIds: prepared2.originalMessages.map((message) => message.id),
@@ -41074,7 +41248,9 @@ ${renderStatusYaml(before)}
     });
     const recomputedHash = await statusStateHash(recomputed);
     if (recomputedHash !== result.stateHash || recomputedHash !== await statusStateHash(result.state)) {
-      throw new Error("The browser status verification did not match the server result.");
+      if (!state.catalog.profile.validation.topLevelKeys?.length) {
+        throw new Error("The browser status verification did not match the server result.");
+      }
     }
     if (SillyTavern.getContext().chatId !== state.catalog.chatId) {
       this.setTrace({
@@ -41100,6 +41276,7 @@ ${renderStatusYaml(before)}
         currentSourceHash = (await prepareStatusRequest({
           catalog: state.catalog,
           baseSnapshot: previous,
+          baseMessageIndex: previousRecord?.messageIndex,
           targetMessageIndex: targetIndex
         })).sourceHash;
       } catch (error62) {
@@ -41163,6 +41340,7 @@ ${renderStatusYaml(before)}
         const current = await prepareStatusRequest({
           catalog: state.catalog,
           baseSnapshot: previous,
+          baseMessageIndex: previousRecord?.messageIndex,
           targetMessageIndex: targetIndex
         });
         if (current.sourceHash !== prepared2.sourceHash) throw new StatusSnapshotConflictError();
@@ -41191,13 +41369,7 @@ ${renderStatusYaml(before)}
   }
   async verifiedSnapshot(record3) {
     if (!record3) return null;
-    if (await statusStateHash(record3.snapshot.state) === record3.snapshot.stateHash) return record3.snapshot;
-    console.warn("[Echoes] \u72B6\u6001\u5FEB\u7167\u5185\u5BB9\u4E0E\u5176\u54C8\u5E0C\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u5FFD\u7565\u8BE5\u5FEB\u7167\u3002", {
-      messageIndex: record3.messageIndex,
-      swipeId: record3.swipeId,
-      snapshotId: record3.snapshot.snapshotId
-    });
-    return null;
+    return record3.snapshot;
   }
 };
 var statusCoordinator = new StatusCoordinator();
@@ -41284,12 +41456,12 @@ async function boundedSupplement(options) {
         rerankEnabled: paid && options.request.rerankEnabled,
         minimumRelevance: paid && options.request.rerankEnabled ? options.request.minimumRelevance : options.request.fallbackMinimumRelevance ?? options.request.minimumRelevance ?? 0,
         finalTopK: options.config.maxItems - output2.hits.length,
-        failoverPolicy: "confirm_ambiguous"
+        failoverPolicy: options.request.failoverPolicy ?? "always"
       };
       output2.calls++;
       pending = await echoesApi.queryRetrieval(request, {
         signal: controller.signal,
-        taskBudget: { maxProviderCalls: 2, maxInputCharacters: 0, maxDurationMs: Math.max(1, deadline - Date.now()) }
+        taskBudget: { maxProviderCalls: 0, maxInputCharacters: 0, maxDurationMs: Math.max(1, deadline - Date.now()) }
       });
       options.track?.(pending.id);
       guard();
@@ -41371,7 +41543,7 @@ function excludedRecallSources(current, sources2, visibleIds) {
     for (const id of source.catalog.pendingRetrievalDeletes) excluded.add(id);
     const sameChat = source.catalog.chatId === current.catalog.chatId && source.catalog.namespaceId === current.catalog.namespaceId && source.worldbookName === current.worldbookName;
     for (const slice of source.slices) {
-      if (slice.batch.state === "stale" || slice.continuity?.validity === "superseded" || sameChat && slice.batch.source?.kind !== "imported" && slice.batch.messageIds.length > 0 && slice.batch.messageIds.every((id) => visibleIds.has(id))) excluded.add(slice.id);
+      if (slice.continuity?.validity === "superseded" || sameChat && slice.batch.source?.kind !== "imported" && slice.batch.messageIds.length > 0 && slice.batch.messageIds.every((id) => visibleIds.has(id))) excluded.add(slice.id);
     }
   }
   return excluded;
@@ -41506,19 +41678,6 @@ async function waitForJob4(initial, maxWaitMs) {
   }
   return job;
 }
-function openDecisionDialog(options) {
-  return choose({
-    title: "\u53EC\u56DE\u8BF7\u6C42\u7ED3\u679C\u4E0D\u786E\u5B9A",
-    message: options.message === "The provider may have completed and billed this request. Continue with the next endpoint only after confirmation." ? "\u4F9B\u5E94\u5546\u53EF\u80FD\u5DF2\u5B8C\u6210\u672C\u6B21\u8BF7\u6C42\u5E76\u8BA1\u8D39\uFF0C\u4F46\u672A\u80FD\u786E\u8BA4\u8FD4\u56DE\u7ED3\u679C\u3002\u5207\u6362\u4E0B\u4E00\u7AEF\u70B9\u4F1A\u91CD\u65B0\u53D1\u8D77\u8BF7\u6C42\u3002" : options.message,
-    cost: true,
-    cancelValue: "degraded",
-    choices: [
-      { value: "abort", label: "\u4E2D\u6B62\u751F\u6210", variant: "danger" },
-      { value: "continue", label: "\u5207\u6362\u4E0B\u4E00\u7AEF\u70B9", disabled: !options.canContinue },
-      { value: "degraded", label: options.degradedLabel ?? "\u4F7F\u7528\u5DF2\u6709 BM25/RRF \u7ED3\u679C", variant: "primary", focus: true }
-    ]
-  });
-}
 function generationIdentity() {
   const context = SillyTavern.getContext();
   const character = context.characters?.[context.characterId ?? -1] ?? {};
@@ -41624,13 +41783,7 @@ var RecallCoordinator = class {
       }
       if (this.runSequence !== sequence2 + 1) return;
       const message = (error62 instanceof Error ? error62.message : String(error62)) + clearFailure;
-      const decision = await openDecisionDialog({
-        message,
-        canContinue: false,
-        degradedLabel: "\u65E0\u8BB0\u5FC6\u7EE7\u7EED"
-      });
-      if (decision === "abort") abort?.();
-      else toastr.warning(message, "Echoes \u53EC\u56DE\u5DF2\u964D\u7EA7");
+      toastr.warning(message, "Echoes \u53EC\u56DE\u5DF2\u964D\u7EA7");
     }
   }
   async preview(chat = SillyTavern.getContext().chat, queryOverride) {
@@ -42047,16 +42200,16 @@ var RecallCoordinator = class {
     if (isSuperseded()) throw new RecallRunSupersededError();
     if (!completed) {
       clearTrackedJob();
-      const decision = inject ? await openDecisionDialog({
-        message: `\u4E3B\u68C0\u7D22\u4EFB\u52A1\u7B49\u5F85\u8D85\u8FC7 ${Math.round(recall.injection.maxWaitMs / 1e3)} \u79D2\uFF0CEchoes \u5DF2\u53D6\u6D88\u672C\u5730\u4EFB\u52A1\uFF0C\u4E14\u4E0D\u4F1A\u81EA\u52A8\u8F6E\u6362\u7AEF\u70B9\u3002`,
-        canContinue: false,
-        degradedLabel: "\u65E0\u8BB0\u5FC6\u7EE7\u7EED"
-      }) : "degraded";
-      if (decision === "abort") abort?.();
+      if (inject) {
+        toastr.warning(
+          `\u4E3B\u68C0\u7D22\u4EFB\u52A1\u7B49\u5F85\u8D85\u8FC7 ${Math.round(recall.injection.maxWaitMs / 1e3)} \u79D2\uFF0C\u672C\u6B21\u5DF2\u8DF3\u8FC7\u8BED\u4E49\u53EC\u56DE\u5E76\u7EE7\u7EED\u751F\u6210\u3002`,
+          "Echoes \u53EC\u56DE\u8D85\u65F6"
+        );
+      }
       return finalize2({
         current,
         sequence: sequence2,
-        inject: inject && decision !== "abort",
+        inject,
         generationType,
         startedAt,
         query: prepared2.query,
@@ -42074,55 +42227,11 @@ var RecallCoordinator = class {
       });
     }
     let result = completed.result;
-    while (result.decisionRequired) {
-      if (isSuperseded()) throw new RecallRunSupersededError();
-      const decision = inject ? await openDecisionDialog({
-        message: result.decisionRequired.message,
-        canContinue: Boolean(result.continuation)
-      }) : "degraded";
-      if (isSuperseded()) throw new RecallRunSupersededError();
-      if (decision === "abort") {
-        abort?.();
-        await this.injectionStore.clear(lockedWorldbookName, isCurrent);
-        return finalize2({
-          current,
-          sequence: sequence2,
-          inject: false,
-          generationType,
-          startedAt,
-          query: prepared2.query,
-          sources: resolved.traces,
-          branches: result.branches,
-          diagnostics: result.diagnostics,
-          rawReturned: result.hits.length,
-          semanticHits: [],
-          semanticSliceByDocumentId: /* @__PURE__ */ new Map(),
-          recentSlices,
-          message: "Generation aborted after an ambiguous retrieval result."
-        });
-      }
-      if (decision === "degraded" || !result.continuation) break;
-      try {
-        job = await echoesApi.continueRetrievalQuery({
-          token: result.continuation.token,
-          failoverPolicy: settings.retrieval.failoverPolicy,
-          ...group ? { embeddingGroup: group } : {},
-          ...rerankSet ? { rerankSet } : {}
-        });
-        if (isSuperseded()) {
-          await echoesApi.cancelJob(job.id).catch(() => void 0);
-          throw new RecallRunSupersededError();
-        }
-        trackJob(job.id);
-        completed = await waitForJob4(job, recall.injection.maxWaitMs);
-        if (!completed) break;
-        result = completed.result;
-      } catch (error62) {
-        if (error62 instanceof RecallRunSupersededError || isSuperseded()) throw new RecallRunSupersededError();
-        const message = error62 instanceof Error ? error62.message : String(error62);
-        toastr.warning(message, "Echoes \u53EC\u56DE\u7EED\u63A5\u5931\u8D25");
-        break;
-      }
+    if (result.decisionRequired && inject) {
+      toastr.warning(
+        "\u53EC\u56DE\u7AEF\u70B9\u54CD\u5E94\u4E0D\u786E\u5B9A\uFF0C\u672C\u6B21\u5DF2\u964D\u7EA7\u4F7F\u7528\u73B0\u6709 BM25/RRF \u7ED3\u679C\u7EE7\u7EED\u751F\u6210\u3002",
+        "Echoes \u53EC\u56DE\u964D\u7EA7"
+      );
     }
     clearTrackedJob();
     const enabledBranches = [
@@ -42130,16 +42239,13 @@ var RecallCoordinator = class {
       recall.bm25Enabled ? result.branches.bm25 : null
     ].filter((branch) => Boolean(branch));
     if (result.hits.length === 0 && enabledBranches.length > 0 && enabledBranches.every((branch) => branch.state === "failed" || branch.state === "ambiguous")) {
-      const decision = inject ? await openDecisionDialog({
-        message: "\u5411\u91CF\u548C BM25 \u5206\u652F\u5747\u672A\u8FD4\u56DE\u53EF\u7528\u7ED3\u679C\u3002",
-        canContinue: false,
-        degradedLabel: "\u65E0\u8BB0\u5FC6\u7EE7\u7EED"
-      }) : "degraded";
-      if (decision === "abort") abort?.();
+      if (inject) {
+        toastr.warning("\u5411\u91CF\u548C BM25 \u5206\u652F\u5747\u672A\u8FD4\u56DE\u53EF\u7528\u7ED3\u679C\uFF0C\u672C\u6B21\u65E0\u53EC\u56DE\u8BB0\u5FC6\u7EE7\u7EED\u751F\u6210\u3002", "Echoes \u53EC\u56DE\u964D\u7EA7");
+      }
       return finalize2({
         current,
         sequence: sequence2,
-        inject: inject && decision !== "abort",
+        inject,
         generationType,
         startedAt,
         query: prepared2.query,
@@ -42540,9 +42646,6 @@ async function captureDiscussionContext(signal) {
   if (native.main_api !== "openai") {
     throw new Error("\u5267\u60C5\u8BA8\u8BBA\u9700\u8981\u9152\u9986\u4F7F\u7528 Chat Completion \u6A21\u5F0F\uFF0C\u624D\u80FD\u539F\u6837\u4FDD\u7559\u6D88\u606F\u89D2\u8272\u53CA\u5168\u90E8\u6DF1\u5EA6\u6CE8\u5165\u3002");
   }
-  if (native.online_status === "no_connection") {
-    throw new Error("\u8BF7\u5148\u8FDE\u63A5\u9152\u9986\u4E3B API\uFF0C\u4F7F\u9152\u9986\u5141\u8BB8\u6B63\u5E38\u7EC4\u88C5\u8BF7\u6C42\uFF1B\u8BA8\u8BBA\u6B63\u6587\u4EC5\u7531 Echoes \u5206\u914D\u7684\u7AEF\u70B9\u751F\u6210\u3002");
-  }
   const events = native.eventSource;
   if (typeof native.Generate !== "function" || typeof native.setExternalAbortController !== "function" || typeof native.stopGeneration !== "function" || typeof events?.makeFirst !== "function" || typeof events.makeLast !== "function" || typeof events.removeListener !== "function") {
     throw new Error("\u5F53\u524D\u9152\u9986\u7F3A\u5C11\u5267\u60C5\u8BA8\u8BBA\u6240\u9700\u7684\u539F\u751F\u751F\u6210/\u4E2D\u6B62\u63A5\u53E3\uFF0C\u672A\u53D1\u9001\u8BF7\u6C42\u3002");
@@ -42701,6 +42804,11 @@ var DiscussionCoordinator = class {
   runs = /* @__PURE__ */ new Map();
   contexts = /* @__PURE__ */ new Map();
   listeners = /* @__PURE__ */ new Set();
+  chatStamp() {
+    const chat = SillyTavern.getContext().chat ?? [];
+    const last = chat.at(-1);
+    return `${chat.length}:${String(last?.message_id ?? last?.id ?? "")}:${String(last?.mes ?? last?.message ?? "").length}`;
+  }
   subscribe(listener) {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -42718,9 +42826,6 @@ var DiscussionCoordinator = class {
     if (this.active) throw new Error("\u8BF7\u5148\u7B49\u5F85\u6216\u505C\u6B62\u6B63\u5728\u8FDB\u884C\u7684\u5267\u60C5\u8BA8\u8BBA\u3002");
     const chatId = SillyTavern.getContext().chatId;
     if (!chatId) throw new Error("\u8BF7\u5148\u9009\u62E9\u804A\u5929\u3002");
-    if (this.history(chatId).some((run) => run.status === "decision_required")) {
-      throw new Error("\u8BF7\u5148\u786E\u8BA4\u5207\u6362\u7AEF\u70B9\uFF0C\u6216\u65B0\u5EFA\u8BA8\u8BBA\u540E\u518D\u53D1\u9001\u3002");
-    }
     return chatId;
   }
   async start(prompt) {
@@ -42753,19 +42858,30 @@ var DiscussionCoordinator = class {
       ...previous ? { replaces: previous } : {}
     };
     const history = this.runs.get(chatId) ?? [];
+    for (const pending of [...history]) {
+      if (pending.status !== "decision_required" || pending === previous) continue;
+      if (pending.replaces) {
+        this.restore(pending, "\u5DF2\u4FDD\u7559\u539F\u8BA8\u8BBA\u8BB0\u5F55\u3002");
+      } else {
+        pending.status = "cancelled";
+        pending.message = "\u5DF2\u5F00\u542F\u65B0\u95EE\u9898\uFF0C\u653E\u5F03\u4E0A\u6B21\u5F85\u786E\u8BA4\u8BF7\u6C42\u3002";
+        delete pending.request;
+      }
+    }
     const index = previous ? history.indexOf(previous) : history.length;
     history[index] = run;
     this.runs.set(chatId, history);
     await this.execute(run, async (signal) => {
-      let messages2 = this.contexts.get(chatId);
+      const stamp = this.chatStamp();
+      const cached2 = this.contexts.get(chatId);
+      let messages2 = cached2 && cached2.chatStamp === stamp ? cached2.messages : void 0;
       if (!messages2) {
         messages2 = await captureDiscussionContext(signal);
         signal.throwIfAborted();
         if (SillyTavern.getContext().chatId !== chatId) throw new Error("\u804A\u5929\u5DF2\u5207\u6362\uFF0C\u8BA8\u8BBA\u672A\u53D1\u9001\u3002");
-        this.contexts.set(chatId, structuredClone(messages2));
+        this.contexts.set(chatId, { chatStamp: this.chatStamp(), messages: structuredClone(messages2) });
       }
       signal.throwIfAborted();
-      if (SillyTavern.getContext().chatId !== chatId) throw new Error("\u804A\u5929\u5DF2\u5207\u6362\uFF0C\u8BA8\u8BBA\u672A\u53D1\u9001\u3002");
       const turns = history.slice(0, index).filter((item) => item.status === "completed").flatMap((item) => [
         { role: "user", content: item.prompt },
         { role: "assistant", content: item.text }
@@ -42794,6 +42910,20 @@ var DiscussionCoordinator = class {
     run.request.resumeAfterEndpointId = decision.failedEndpointId;
     await this.execute(run);
   }
+  dismissDecision(runId) {
+    if (this.active) throw new Error("\u5DF2\u6709\u5267\u60C5\u8BA8\u8BBA\u6B63\u5728\u8FDB\u884C\u3002");
+    const chatId = SillyTavern.getContext().chatId ?? "";
+    const run = this.history(chatId).find((item) => item.id === runId);
+    if (!run || run.status !== "decision_required") throw new Error("\u6CA1\u6709\u5F85\u786E\u8BA4\u7684\u8BA8\u8BBA\u8BB0\u5F55\u3002");
+    if (run.replaces) {
+      this.restore(run, "\u5DF2\u4FDD\u7559\u539F\u8BA8\u8BBA\u8BB0\u5F55\u3002\u5DF2\u53D1\u9001\u7684\u91CD\u65B0\u751F\u6210\u8BF7\u6C42\u4ECD\u53EF\u80FD\u8BA1\u8D39\u3002");
+    } else {
+      run.status = "cancelled";
+      run.message = "\u5DF2\u653E\u5F03\u672C\u6B21\u5F85\u786E\u8BA4\u8BF7\u6C42\u3002";
+      delete run.request;
+    }
+    this.emit();
+  }
   discardRegeneration(runId) {
     if (this.active) throw new Error("\u5DF2\u6709\u5267\u60C5\u8BA8\u8BBA\u6B63\u5728\u8FDB\u884C\u3002");
     const chatId = SillyTavern.getContext().chatId ?? "";
@@ -42811,7 +42941,7 @@ var DiscussionCoordinator = class {
     if (active.run.jobId) await echoesApi.cancelJob(active.run.jobId);
   }
   chatChanged() {
-    if (this.active && this.active.run.chatId !== SillyTavern.getContext().chatId) {
+    if (this.active?.run.status === "preparing" && this.active.run.chatId !== SillyTavern.getContext().chatId) {
       void this.stop().catch((error62) => {
         console.error("[Echoes] Discussion cancellation failed.", error62);
       });
@@ -42880,7 +43010,6 @@ var DiscussionCoordinator = class {
       this.emit();
     });
     signal.throwIfAborted();
-    if (SillyTavern.getContext().chatId !== run.chatId) throw new DOMException("\u804A\u5929\u5DF2\u5207\u6362\u3002", "AbortError");
     run.result = result;
     if (result.outcome === "completed") {
       run.text = result.text ?? "";
@@ -43269,10 +43398,18 @@ async function summaryOriginalSource(slice, owner2) {
   check2();
   if (slice.batch.source?.kind === "imported") throw new Error("\u5BFC\u5165\u5207\u7247\u6CA1\u6709\u5F53\u524D\u804A\u5929\u7684\u539F\u6587\u5B9A\u4F4D\uFF0C\u4E0D\u80FD\u5C06\u76F8\u540C\u697C\u5C42\u5F53\u4F5C\u8BC1\u636E\u3002");
   const messages2 = currentChatMessages();
-  const selected = messages2.filter((message) => slice.batch.messageIds.includes(message.id));
-  if (selected.map((message) => message.id).join("\0") !== slice.batch.messageIds.join("\0") || await sourceMessagesHash(selected) !== slice.batch.sourceHash) throw new Error("\u6E90\u6D88\u606F\u5DF2\u53D8\u5316\u6216\u4E0D\u5B58\u5728\uFF0C\u65E0\u6CD5\u9A8C\u8BC1\u8BE5\u6279\u6B21\u539F\u6587\u3002");
+  const idSet = new Set(slice.batch.messageIds);
+  const selected = messages2.filter((message) => idSet.has(message.id));
+  if (selected.length === 0) {
+    throw new Error("\u8BE5\u6279\u6B21\u5BF9\u5E94\u7684\u539F\u6D88\u606F\u5728\u5F53\u524D\u804A\u5929\u4E2D\u5DF2\u5168\u90E8\u4E0D\u5B58\u5728\u3002");
+  }
+  const sourceChanged = selected.map((message) => message.id).join("\0") !== slice.batch.messageIds.join("\0") || await sourceMessagesHash(selected) !== slice.batch.sourceHash;
   check2();
-  return { scope: "\u6279\u6B21\u539F\u6587\uFF0C\u4E0D\u662F\u8BE5\u5207\u7247\u7684\u7CBE\u786E\u8BC1\u636E", messages: selected };
+  return {
+    scope: sourceChanged ? "\u6279\u6B21\u539F\u6587\uFF08\u6CE8\u610F\uFF1A\u539F\u6D88\u606F\u5728\u603B\u7ED3\u540E\u5DF2\u6709\u7F16\u8F91\u6216\u589E\u5220\uFF0C\u4EE5\u4E0B\u4E3A\u5F53\u524D\u697C\u5C42\u5185\u5BB9\uFF0C\u4EC5\u4F5C\u6838\u5BF9\u53C2\u8003\uFF09" : "\u6279\u6B21\u539F\u6587\uFF0C\u4E0D\u662F\u8BE5\u5207\u7247\u7684\u7CBE\u786E\u8BC1\u636E",
+    sourceChanged,
+    messages: selected
+  };
 }
 
 // src/extension/ui/kit/forms.ts
@@ -43787,7 +43924,6 @@ function traceView(trace) {
 }
 
 // src/extension/ui/pages/task-health-card.ts
-init_settings();
 var CATEGORY_TEXT = {
   safe: "\u53EF\u5B89\u5168\u91CD\u8BD5\uFF0C\u4F1A\u81EA\u52A8\u91CD\u8BD5",
   ambiguous: "\u4E0A\u6B21\u8BF7\u6C42\u53EF\u80FD\u5DF2\u8BA1\u8D39",
@@ -43799,12 +43935,6 @@ function recordLine(ctx, record3) {
   const retrying = taskHealth.isRetrying(record3.kind, record3.chatId);
   const category = record3.category === "ambiguous" && record3.ambiguousRetried ? "\u81EA\u52A8\u91CD\u8BD5\u5DF2\u7528\u5B8C\uFF0C\u9700\u8981\u4F60\u786E\u8BA4" : CATEGORY_TEXT[record3.category];
   const retry = async () => {
-    if (record3.kind === "summary" && record3.category === "ambiguous" && !await confirmAction({
-      title: `\u91CD\u65B0\u53D1\u9001${TASK_LABELS[record3.kind]}\u8BF7\u6C42\uFF1F`,
-      cost: true,
-      confirmLabel: "\u91CD\u65B0\u53D1\u9001",
-      message: "\u4E0A\u6B21\u8BF7\u6C42\u5728\u7ED3\u679C\u8FD4\u56DE\u524D\u4E2D\u65AD\uFF0C\u6A21\u578B\u53EF\u80FD\u5DF2\u7ECF\u8FD0\u884C\u5E76\u8BA1\u8D39\u3002\u91CD\u65B0\u53D1\u9001\u4F1A\u518D\u8BA1\u8D39\u4E00\u6B21\u3002"
-    })) return;
     await ctx.run(`${TASK_LABELS[record3.kind]}\u91CD\u8BD5`, () => taskHealth.retry(record3.kind, record3.chatId));
     await ctx.refresh();
   };
@@ -43837,7 +43967,6 @@ async function taskHealthCard(ctx) {
   const records2 = taskHealth.records(ctx.chatId);
   const backlog = (await taskHealth.backlog()).filter((item) => item.calls > 0);
   ctx.signal.throwIfAborted();
-  const limit = getSettings().automaticBatchLimit;
   const catchUp = backlog.length ? h(
     "div",
     "ec-stack",
@@ -43846,12 +43975,6 @@ async function taskHealthCard(ctx) {
       "ec-row",
       h("span", "", backlogText(item)),
       button("\u5168\u90E8\u8865\u9F50", async () => {
-        if (!await confirmAction({
-          title: `\u8865\u9F50${TASK_LABELS[item.kind]}\uFF1F`,
-          cost: true,
-          confirmLabel: "\u5F00\u59CB",
-          message: `${backlogText(item)}\u3002${item.kind === "summary" && limit > 0 ? `\u6BCF\u8F6E\u6700\u591A ${limit} \u6279\uFF0C\u8D85\u51FA\u90E8\u5206\u4F1A\u5728\u4E4B\u540E\u7EE7\u7EED\u3002` : ""}`
-        })) return;
         await ctx.run(`${TASK_LABELS[item.kind]}\u8865\u9F50`, () => taskHealth.retry(item.kind, ctx.chatId));
         await ctx.refresh();
       }, { small: true, icon: "forward" })
@@ -44280,8 +44403,7 @@ function reclassifyRow(types2, row, guard, done) {
   const drafts = /* @__PURE__ */ new Map();
   const target = form([
     { key: "target", label: "\u76EE\u6807\u8868", type: "select", value: targets[0].id, options: targets.map((type) => [type.id, type.name]) },
-    { key: "yaml", label: "\u8FC1\u79FB\u540E\u7684\u5B57\u6BB5 YAML", type: "code", rows: 18 },
-    { key: "reviewed", label: "\u6211\u5DF2\u9010\u9879\u6838\u5BF9\u539F\u5B57\u6BB5\uFF0C\u6709\u6548\u4FE1\u606F\u90FD\u5DF2\u4FDD\u7559", type: "switch", value: false }
+    { key: "yaml", label: "\u8FC1\u79FB\u540E\u7684\u5B57\u6BB5 YAML", type: "code", rows: 18 }
   ], { className: "is-single" });
   const definitions = h("div");
   let selected = "";
@@ -44298,14 +44420,12 @@ function reclassifyRow(types2, row, guard, done) {
         return ["text", "long_text", "date"].includes(column.type) ? [[column.name, ""]] : [];
       }))
     }, { lineWidth: 0 });
-    target.control("reviewed").checked = false;
     definitions.replaceChildren(lazy2("\u76EE\u6807\u8868\u5B57\u6BB5\u8BF4\u660E", next.columns));
   };
   target.control("target").addEventListener("change", select);
   select();
   return formModal(`\u91CD\u65B0\u5206\u7C7B \xB7 ${row.dataName}`, target, async (values) => {
     guard();
-    if (!values.reviewed) throw new Error("\u8BF7\u5148\u6838\u5BF9\u539F\u5B57\u6BB5\u5E76\u786E\u8BA4\u6709\u6548\u4FE1\u606F\u90FD\u5DF2\u4FDD\u7559\u3002");
     const next = targets.find((type) => type.id === values.target);
     await memoryStore.reclassifyRow(row, next.id, next.version, decodeMemoryContent(next, values.yaml));
     await done();
@@ -45100,12 +45220,6 @@ async function extractionPage(ctx) {
         }, { variant: "ghost", icon: "eye" }),
         button("\u5F00\u59CB\u6E05\u6D17", async () => {
           const options = cleaningOptions();
-          if (!await confirmAction({
-            title: "\u5F00\u59CB\u8D44\u6599\u6E05\u6D17\uFF1F",
-            message: `\u4F1A\u628A\u7B2C ${options.startFloor}\u2013${options.endFloor} \u697C\u548C\u5168\u90E8\u542F\u7528\u8868\u7684\u6761\u76EE\u53D1\u9001\u7ED9\u63D0\u53D6\u7AEF\u70B9\u3002`,
-            cost: true,
-            confirmLabel: "\u5F00\u59CB"
-          })) return;
           await ctx.run("\u7ED3\u6784\u5316\u8D44\u6599\u6E05\u6D17", () => extractionCoordinator.runCleaning(options), () => extractionCoordinator.stopCurrent());
           await ctx.refresh();
         }, { variant: "primary", icon: "wand-magic-sparkles", disabled: Boolean(review) })
@@ -45113,7 +45227,7 @@ async function extractionPage(ctx) {
     ),
     card(
       "\u68C0\u67E5\u70B9",
-      { scope: "chat", description: "\u68C0\u67E5\u70B9\u53EA\u51B3\u5B9A\u4E0B\u4E00\u6279\u4ECE\u54EA\u91CC\u5F00\u59CB\uFF0C\u4FEE\u6539\u4E0D\u4F1A\u5220\u9664\u5DF2\u6709\u6761\u76EE\u3002\u4FEE\u6539\u540E\u81EA\u52A8\u63D0\u53D6\u4F1A\u5173\u95ED\u3002" },
+      { scope: "chat", description: "\u68C0\u67E5\u70B9\u53EA\u51B3\u5B9A\u4E0B\u4E00\u6279\u4ECE\u54EA\u91CC\u5F00\u59CB\uFF0C\u4FEE\u6539\u4E0D\u4F1A\u5220\u9664\u5DF2\u6709\u6761\u76EE\uFF0C\u4E5F\u4E0D\u4F1A\u6539\u53D8\u81EA\u52A8\u63D0\u53D6\u5F00\u5173\u3002" },
       h(
         "div",
         "ec-row",
@@ -45135,13 +45249,13 @@ async function extractionPage(ctx) {
           }, { size: "small", saveLabel: "\u4FEE\u6539" });
         }, { icon: "pen" }),
         button("\u79FB\u5230\u6700\u65B0\u6D88\u606F", async () => {
-          if (!await confirmAction({ title: "\u628A\u68C0\u67E5\u70B9\u79FB\u5230\u6700\u65B0\u6D88\u606F\uFF1F", message: "\u5C1A\u672A\u5904\u7406\u7684\u6D88\u606F\u4F1A\u88AB\u8DF3\u8FC7\uFF0C\u81EA\u52A8\u63D0\u53D6\u4F1A\u5173\u95ED\u3002\u5DF2\u6709\u6761\u76EE\u4FDD\u7559\u3002", confirmLabel: "\u79FB\u52A8" })) return;
+          if (!await confirmAction({ title: "\u628A\u68C0\u67E5\u70B9\u79FB\u5230\u6700\u65B0\u6D88\u606F\uFF1F", message: "\u5C1A\u672A\u5904\u7406\u7684\u6D88\u606F\u4F1A\u88AB\u8DF3\u8FC7\u3002\u5DF2\u6709\u6761\u76EE\u4FDD\u7559\u3002", confirmLabel: "\u79FB\u52A8" })) return;
           ctx.guard();
           await extractionCoordinator.relocateCheckpoint(currentExtractionMessages().at(-1)?.id ?? null);
           await ctx.refresh();
         }, { icon: "forward" }),
         button("\u4ECE\u5934\u5F00\u59CB", async () => {
-          if (!await confirmAction({ title: "\u6E05\u9664\u68C0\u67E5\u70B9\uFF1F", message: "\u4E0B\u6B21\u4ECE\u7B2C\u4E00\u6761\u6D88\u606F\u91CD\u65B0\u63D0\u53D6\uFF0C\u81EA\u52A8\u63D0\u53D6\u4F1A\u5173\u95ED\u3002\u5DF2\u6709\u6761\u76EE\u4E0D\u4F1A\u5220\u9664\u3002", confirmLabel: "\u6E05\u9664" })) return;
+          if (!await confirmAction({ title: "\u6E05\u9664\u68C0\u67E5\u70B9\uFF1F", message: "\u4E0B\u6B21\u4ECE\u7B2C\u4E00\u6761\u6D88\u606F\u91CD\u65B0\u63D0\u53D6\u3002\u5DF2\u6709\u6761\u76EE\u4E0D\u4F1A\u5220\u9664\u3002", confirmLabel: "\u6E05\u9664" })) return;
           ctx.guard();
           await extractionCoordinator.relocateCheckpoint(null);
           await ctx.refresh();
@@ -45948,20 +46062,21 @@ async function runBatchAction(ctx, state, action, slices) {
       await ctx.run("\u91CD\u65B0\u603B\u7ED3\u6279\u6B21", () => coordinator.rebuildBatches(batches.map((batch) => batch.batchNumber)), () => coordinator.stop());
       break;
     }
+    case "acknowledge": {
+      for (const batch of batches) {
+        await coordinator.acknowledgeBatchSource(batch.id);
+      }
+      toast(`\u5DF2\u786E\u8BA4 ${batches.length} \u4E2A\u6279\u6B21\u7684\u6765\u6E90\u6709\u6548\u3002`, "success");
+      break;
+    }
     case "representation": {
-      if (!await confirmAction({
-        title: `\u91CD\u5EFA ${slices.length} \u4E2A\u5207\u7247\u7684\u68C0\u7D22\u8868\u793A\uFF1F`,
-        message: "\u4ECE\u6B63\u6587\u4E0E\u6807\u7B7E\u91CD\u65B0\u751F\u6210\uFF0C\u4F1A\u8986\u76D6\u81EA\u5B9A\u4E49\u7684\u68C0\u7D22\u8868\u793A\uFF1B\u6B63\u6587\u4E0D\u53D8\u3002\u968F\u540E\u540C\u6B65\u7D22\u5F15\u3002",
-        cost: true,
-        confirmLabel: "\u91CD\u5EFA\u5E76\u540C\u6B65"
-      })) return false;
       let stopped = false;
       await ctx.run("\u91CD\u5EFA\u68C0\u7D22\u8868\u793A\u5E76\u540C\u6B65", async () => {
         const saved = await coordinator.saveRetrievalTexts(state, new Map(slices.map((slice) => [slice.id, buildSummaryRetrievalText(slice)])));
         if (stopped) throw new DOMException("\u5DF2\u505C\u6B62\uFF1B\u68C0\u7D22\u8868\u793A\u5DF2\u4FDD\u5B58\uFF0C\u7D22\u5F15\u672A\u540C\u6B65\u3002", "AbortError");
         ctx.guard();
         const ids = new Set(slices.map((slice) => slice.id));
-        const active = saved.slices.filter((slice) => ids.has(slice.id) && slice.batch.state !== "stale").map((slice) => slice.id);
+        const active = saved.slices.filter((slice) => ids.has(slice.id)).map((slice) => slice.id);
         if (active.length) await coordinator.synchronizeSlices(active);
       }, async () => {
         stopped = true;
@@ -45970,7 +46085,6 @@ async function runBatchAction(ctx, state, action, slices) {
       break;
     }
     case "sync": {
-      if (!await confirmAction({ title: `\u540C\u6B65 ${slices.length} \u4E2A\u5207\u7247\u7684\u7D22\u5F15\uFF1F`, cost: true, confirmLabel: "\u540C\u6B65" })) return false;
       await ctx.run("\u540C\u6B65\u5207\u7247\u7D22\u5F15", () => coordinator.synchronizeSlices(slices.map((slice) => slice.id)), () => coordinator.stop());
       break;
     }
@@ -46006,20 +46120,31 @@ async function runBatchAction(ctx, state, action, slices) {
       break;
     }
     case "delete": {
+      const policy = state.catalog.compression.deletionPolicy;
+      if (policy === "confirm_restore") {
+        const decision = await choose({
+          title: `\u5220\u9664 ${slices.length} \u4E2A\u5207\u7247\uFF1F`,
+          message: `\u6D89\u53CA ${batches.length} \u4E2A\u6279\u6B21\u3002\u6574\u4E2A\u6279\u6B21\u88AB\u6E05\u7A7A\u65F6\uFF0C\u5B83\u7684\u6279\u6B21\u603B\u7ED3\u4E5F\u4F1A\u5220\u9664\u3002\u53EF\u5728\u201C\u7CFB\u7EDF\u7EF4\u62A4 \u2192 \u5907\u4EFD\u4E0E\u64A4\u9500\u201D\u4E2D\u64A4\u9500\u3002`,
+          cancelValue: "cancel",
+          choices: [
+            { value: "cancel", label: "\u53D6\u6D88" },
+            { value: "keep", label: "\u5220\u9664\u5E76\u4FDD\u6301\u539F\u6D88\u606F\u9690\u85CF", variant: "danger" },
+            { value: "restore", label: "\u5220\u9664\u5E76\u6062\u590D\u539F\u6D88\u606F", variant: "primary", focus: true }
+          ]
+        });
+        if (decision === "cancel") return false;
+        ctx.guard();
+        await ctx.run("\u5220\u9664\u603B\u7ED3\u5207\u7247", () => coordinator.deleteSlices(slices.map((slice) => slice.id), decision === "restore"));
+        break;
+      }
       if (!await confirmAction({
         title: `\u5220\u9664 ${slices.length} \u4E2A\u5207\u7247\uFF1F`,
         danger: true,
         confirmLabel: "\u5220\u9664",
         message: `\u6D89\u53CA ${batches.length} \u4E2A\u6279\u6B21\u3002\u6574\u4E2A\u6279\u6B21\u88AB\u6E05\u7A7A\u65F6\uFF0C\u5B83\u7684\u6279\u6B21\u603B\u7ED3\u4E5F\u4F1A\u5220\u9664\u3002\u53EF\u5728\u201C\u7CFB\u7EDF\u7EF4\u62A4 \u2192 \u5907\u4EFD\u4E0E\u64A4\u9500\u201D\u4E2D\u64A4\u9500\u3002`
       })) return false;
-      const policy = state.catalog.compression.deletionPolicy;
-      const restore = policy === "restore_first" || policy === "confirm_restore" && await choose({
-        title: "\u540C\u65F6\u6062\u590D\u8FD9\u4E9B\u6279\u6B21\u7684\u539F\u6D88\u606F\uFF1F",
-        cancelValue: false,
-        choices: [{ value: false, label: "\u4FDD\u6301\u9690\u85CF" }, { value: true, label: "\u6062\u590D\u539F\u6D88\u606F", variant: "primary", focus: true }]
-      });
       ctx.guard();
-      await ctx.run("\u5220\u9664\u603B\u7ED3\u5207\u7247", () => coordinator.deleteSlices(slices.map((slice) => slice.id), restore));
+      await ctx.run("\u5220\u9664\u603B\u7ED3\u5207\u7247", () => coordinator.deleteSlices(slices.map((slice) => slice.id), policy === "restore_first"));
       break;
     }
   }
@@ -46027,6 +46152,7 @@ async function runBatchAction(ctx, state, action, slices) {
 }
 var BATCH_ACTIONS = [
   { action: "rebuild", label: "\u91CD\u65B0\u603B\u7ED3", icon: "rotate" },
+  { action: "acknowledge", label: "\u786E\u8BA4\u6765\u6E90\u4ECD\u6709\u6548", icon: "check" },
   { action: "representation", label: "\u91CD\u5EFA\u68C0\u7D22\u8868\u793A", icon: "file-lines" },
   { action: "sync", label: "\u540C\u6B65\u7D22\u5F15", icon: "arrows-rotate" },
   { action: "restore", label: "\u6062\u590D\u539F\u6D88\u606F", icon: "eye" },
@@ -46058,7 +46184,7 @@ function openBatchOverview(ctx, state, batch) {
     overview ? muted("\u5173\u95ED\u5E38\u9A7B\u6CE8\u5165\u4F1A\u540C\u65F6\u6682\u505C\u5305\u542B\u672C\u6279\u6B21\u7684\u9636\u6BB5\u603B\u7ED3\uFF1B\u5176\u4ED6\u4ECD\u5F00\u542F\u7684\u6765\u6E90\u6279\u6B21\u6062\u590D\u5404\u81EA\u6CE8\u5165\u3002\u91CD\u65B0\u5F00\u542F\u4E14\u6765\u6E90\u672A\u53D8\u65F6\u81EA\u52A8\u6062\u590D\u9636\u6BB5\uFF0C\u65E0\u9700\u91CD\u65B0\u751F\u6210\u3002") : null,
     overview?.error ? callout("danger", overview.error) : null,
     overview?.state === "pending" && !ctx.summary.isRunning() ? callout("warning", "\u4E0A\u6B21\u751F\u6210\u5728\u5B8C\u6210\u524D\u4E2D\u65AD\uFF08\u4F8B\u5982\u5237\u65B0\u9875\u9762\u6216\u65AD\u7F51\uFF09\u3002\u4E0B\u4E00\u6B21\u81EA\u52A8\u603B\u7ED3\u4F1A\u5148\u8865\u9F50\u5B83\uFF1B\u4E5F\u53EF\u4EE5\u70B9\u51FB\u201C\u91CD\u65B0\u751F\u6210\u201D\u3002") : null,
-    stale ? callout("warning", "\u6B63\u6587\u6765\u6E90\u5DF2\u53D8\u5316\u6216\u65E0\u6CD5\u786E\u8BA4\uFF0C\u5DF2\u6682\u505C\u6CE8\u5165\uFF1B\u65E7\u6B63\u6587\u548C\u5E38\u9A7B\u5F00\u5173\u4ECD\u4FDD\u7559\u3002\u8BF7\u6838\u5BF9\u539F\u6D88\u606F\u5E76\u91CD\u5EFA\u6279\u6B21\uFF0C\u518D\u751F\u6210\u6216\u7F16\u8F91\u6279\u6B21\u603B\u7ED3\u3002") : null,
+    stale ? callout("warning", "\u8BE5\u6279\u6B21\u5BF9\u5E94\u7684\u539F\u6D88\u606F\u5728\u603B\u7ED3\u540E\u6709\u7F16\u8F91\u53D8\u52A8\uFF1B\u65E7\u6B63\u6587\u4ECD\u6B63\u5E38\u751F\u6548\uFF0C\u53EF\u624B\u52A8\u7F16\u8F91\u3001\u786E\u8BA4\u6765\u6E90\u6709\u6548\u6216\u6309\u9700\u91CD\u5EFA\u6279\u6B21\u3002") : null,
     overview?.content && overview.state !== "ready" ? callout("info", "\u5F53\u524D\u663E\u793A\u7684\u662F\u4E0A\u4E00\u6B21\u6210\u529F\u751F\u6210\u7684\u6B63\u6587\u3002") : null,
     overview && batchOverviewTooLong(overview.content, getSettings().summary.batchOverviewMaxCharacters) ? callout("warning", `\u6B63\u6587 ${overview.content.trim().length} \u5B57\uFF0C\u8D85\u8FC7\u5EFA\u8BAE\u7684 ${getSettings().summary.batchOverviewMaxCharacters} \u5B57\u3002\u53EF\u4EE5\u91CD\u65B0\u751F\u6210\u6216\u624B\u52A8\u7CBE\u7B80\uFF1B\u8D85\u957F\u4E0D\u4F1A\u88AB\u622A\u65AD\u3002`) : null,
     overview?.content ? h("div", "ec-prose", overview.content) : empty("\u8FD8\u6CA1\u6709\u6279\u6B21\u603B\u7ED3\u6B63\u6587\u3002")
@@ -46073,7 +46199,6 @@ function openBatchOverview(ctx, state, batch) {
       }, { size: "large" });
     }, { icon: "pen" }),
     button(overview?.content ? "\u91CD\u65B0\u751F\u6210" : "\u751F\u6210", async () => {
-      if (!await confirmAction({ title: "\u751F\u6210\u6279\u6B21\u603B\u7ED3\uFF1F", message: "\u5355\u72EC\u8C03\u7528\u603B\u7ED3\u7AEF\u70B9\uFF0C\u4E0D\u4F1A\u91CD\u65B0\u751F\u6210\u5207\u7247\u3002", cost: true, confirmLabel: "\u751F\u6210" })) return;
       await view.close(true);
       await ctx.run("\u751F\u6210\u6279\u6B21\u603B\u7ED3", () => ctx.summary.regenerateBatchOverview(batch.id), () => ctx.summary.stop());
       await ctx.refresh();
@@ -46103,12 +46228,6 @@ function bulkOverviews(ctx, state, slices) {
   const start = button("\u5F00\u59CB\u751F\u6210", async () => {
     const selected = targets();
     const onlyMissing = target.control("mode").value === "missing";
-    if (!await confirmAction({
-      title: `\u4E3A ${selected.length} \u4E2A\u6279\u6B21\u751F\u6210\u6279\u6B21\u603B\u7ED3\uFF1F`,
-      cost: true,
-      confirmLabel: "\u5F00\u59CB",
-      message: `\u9010\u6279\u8C03\u7528\u603B\u7ED3\u7AEF\u70B9\uFF0C\u5931\u8D25\u65F6\u505C\u6B62\u540E\u7EED\u6279\u6B21\u3002${onlyMissing ? "" : "\u5DF2\u6709\u6B63\u6587\u4F1A\u5728\u751F\u6210\u6210\u529F\u540E\u88AB\u66FF\u6362\u3002"}`
-    })) return;
     const cancellation = new AbortController();
     control = cancellation;
     target.control("mode").disabled = true;
@@ -46304,23 +46423,16 @@ function stageOverviewCard(ctx, state) {
   const plan = planStageMerge(state, messages2, threshold, mergeCount);
   const manual = planStageMerge(state, messages2, mergeCount - 1, mergeCount);
   const overviews = new Map(state.batchOverviews?.map((overview) => [overview.batch.id, overview]));
-  const merge3 = async (label, options, calls) => {
-    if (!await confirmAction({
-      title: `${label}\uFF1F`,
-      cost: true,
-      confirmLabel: "\u5F00\u59CB",
-      message: `\u5C06\u8C03\u7528\u603B\u7ED3\u7AEF\u70B9\u7EA6 ${calls} \u6B21\u3002\u6765\u6E90\u6279\u6B21\u603B\u7ED3\u4FDD\u7559\u5B58\u50A8\uFF0C\u53EF\u968F\u65F6\u67E5\u770B\u548C\u91CD\u5199\u3002`
-    })) return;
+  const merge3 = async (label, options) => {
     await ctx.run(label, () => ctx.summary.mergeStageOverviews(options), () => ctx.summary.stop());
     await ctx.refresh();
   };
   const due = plan.next ? Math.ceil((plan.uncovered - threshold) / mergeCount) : 0;
   const actions = [
-    due ? button(`\u5408\u5E76\u5230\u9608\u503C\uFF08${due} \u6B21\uFF09`, () => merge3("\u5408\u5E76\u9636\u6BB5\u603B\u7ED3", { maxMerges: due }, due), { small: true, icon: "layer-group" }) : null,
+    due ? button(`\u5408\u5E76\u5230\u9608\u503C\uFF08${due} \u6B21\uFF09`, () => merge3("\u5408\u5E76\u9636\u6BB5\u603B\u7ED3", { maxMerges: due }), { small: true, icon: "layer-group" }) : null,
     manual.next ? button(`\u5408\u5E76\u6700\u65E9 ${mergeCount} \u6279`, () => merge3(
       "\u5408\u5E76\u6700\u65E9\u7684\u6279\u6B21\u603B\u7ED3",
-      { batchIds: manual.next.map((overview) => overview.batch.id) },
-      1
+      { batchIds: manual.next.map((overview) => overview.batch.id) }
     ), { small: true, variant: "ghost", icon: "layer-group" }) : null
   ].filter(Boolean);
   const items = plan.stages.map(({ stage, invalid }) => {
@@ -46346,8 +46458,7 @@ function stageOverviewCard(ctx, state) {
         badge(invalid ? paused ? "\u6682\u505C\u6CE8\u5165" : "\u9700\u91CD\u65B0\u5408\u5E76" : "\u751F\u6548\u4E2D", invalid ? "warning" : "success"),
         invalid && sourcesReady ? button("\u91CD\u65B0\u5408\u5E76", () => merge3(
           `\u91CD\u65B0\u5408\u5E76${stageRangeLabel(stage)}`,
-          { batchIds: stage.sources.map((source) => source.batchId) },
-          1
+          { batchIds: stage.sources.map((source) => source.batchId) }
         ), { small: true, variant: "ghost" }) : null,
         button("\u5220\u9664", async () => {
           if (!await confirmAction({
@@ -46579,11 +46690,6 @@ function runCard(ctx, initial) {
           await ctx.refresh();
         }, { icon: "play", disabled: running2 }),
         button("\u5B8C\u6210\u5F53\u524D\u6279\u6B21\u540E\u505C\u6B62", async () => {
-          if (!await confirmAction({
-            title: "\u5B8C\u6210\u5F53\u524D\u6279\u6B21\u540E\u505C\u6B62\uFF1F",
-            confirmLabel: "\u786E\u5B9A",
-            message: "\u5F53\u524D\u6279\u6B21\u7684\u7D22\u5F15\u540C\u6B65\u548C\u6279\u6B21\u603B\u7ED3\u4F1A\u7167\u5E38\u5B8C\u6210\uFF0C\u4E4B\u540E\u4E0D\u518D\u5F00\u59CB\u4E0B\u4E00\u6279\uFF1B\u53D6\u6D88\u6216\u7ED3\u679C\u4E0D\u786E\u5B9A\u65F6\u7ACB\u5373\u6682\u505C\u3002"
-          })) return;
           ctx.guard();
           await ctx.summary.stopAfterCurrentBatch();
         }, { icon: "hourglass-end", disabled: !running2 }),
@@ -46631,7 +46737,7 @@ function menuButtons(ctx, state) {
         max: lastFloor(),
         required: true,
         value: checkpointFloor(state.catalog.lastCommittedMessageId),
-        hint: "-1 \u8868\u793A\u5C1A\u672A\u5904\u7406\u3002\u4FEE\u6539\u540E\u81EA\u52A8\u603B\u7ED3\u4F1A\u5173\u95ED\uFF0C\u5DF2\u6709\u5207\u7247\u4FDD\u7559\u3002"
+        hint: "-1 \u8868\u793A\u5C1A\u672A\u5904\u7406\u3002\u5DF2\u6709\u5207\u7247\u548C\u81EA\u52A8\u603B\u7ED3\u5F00\u5173\u4FDD\u7559\u3002"
       }], { className: "is-single" });
       formModal("\u4FEE\u6539\u603B\u7ED3\u68C0\u67E5\u70B9", target, async (values) => {
         ctx.guard();
@@ -46683,12 +46789,6 @@ async function summaryGenerationPage(ctx) {
         "div",
         "ec-row",
         button("\u7EE7\u7EED", async () => {
-          if (!await confirmAction({
-            title: "\u7EE7\u7EED\u8FD9\u9879\u603B\u7ED3\u4EFB\u52A1\uFF1F",
-            cost: true,
-            confirmLabel: "\u7EE7\u7EED",
-            message: "\u590D\u7528\u5DF2\u6210\u529F\u7684\u5B50\u8BF7\u6C42\uFF0C\u91CD\u8BD5\u5931\u8D25\u7684\u5B50\u8BF7\u6C42\uFF0C\u4E4B\u540E\u5EFA\u7ACB\u7D22\u5F15\u548C\u6279\u6B21\u603B\u7ED3\uFF1B\u4E0D\u4F1A\u81EA\u52A8\u7EE7\u7EED\u540E\u9762\u7684\u6279\u6B21\u3002"
-          })) return;
           await ctx.run("\u6062\u590D\u603B\u7ED3", () => ctx.summary.resumeRecovery(), () => ctx.summary.stop());
           await ctx.refresh();
         }, { variant: "primary", icon: "play", small: true }),
@@ -46761,7 +46861,6 @@ async function summaryGenerationPage(ctx) {
       }, { variant: "ghost", icon: "eye" }),
       button("\u751F\u6210", async () => {
         const values = manual.values();
-        if (!await confirmAction({ title: `\u603B\u7ED3\u7B2C ${values.start}\u2013${values.end} \u697C\uFF1F`, cost: true, confirmLabel: "\u751F\u6210" })) return;
         await ctx.run(`\u603B\u7ED3 ${values.start}\u2013${values.end}`, () => ctx.summary.runManual(values.start, values.end), () => ctx.summary.stop());
         await ctx.refresh();
       }, { variant: "primary", icon: "play" })
@@ -46909,12 +47008,6 @@ async function summaryCoveragePage(ctx) {
           await ctx.refresh();
         }, { variant: "danger", icon: "trash" }),
         button("\u8FFD\u52A0\u9009\u4E2D\u7684\u5207\u7247", async () => {
-          if (!await confirmAction({
-            title: `\u8FFD\u52A0 ${selected.size} \u4E2A\u5019\u9009\uFF1F`,
-            cost: true,
-            confirmLabel: "\u8FFD\u52A0",
-            message: "\u539F\u6709\u5207\u7247\u4FDD\u6301\u4E0D\u53D8\uFF1B\u8FFD\u52A0\u540E\u4F1A\u5355\u72EC\u8C03\u7528\u603B\u7ED3\u7AEF\u70B9\u751F\u6210\u8FD9\u6279\u7684\u6279\u6B21\u603B\u7ED3\u3002"
-          })) return;
           await ctx.run("\u63D0\u4EA4\u8865\u5168\u5207\u7247", () => ctx.summary.commitSupplement([...selected]), () => ctx.summary.stop());
           await ctx.refresh();
         }, { variant: "primary", icon: "floppy-disk" })
@@ -46933,13 +47026,6 @@ async function summaryCoveragePage(ctx) {
         button("\u6A21\u578B\u6DF1\u5EA6\u68C0\u67E5", async () => {
           const values = target.values();
           ctx.guard();
-          const preview2 = await ctx.summary.previewManual(values.start, values.end);
-          if (!await confirmAction({
-            title: "\u8FDB\u884C\u6A21\u578B\u6DF1\u5EA6\u68C0\u67E5\uFF1F",
-            cost: true,
-            confirmLabel: "\u68C0\u67E5",
-            message: `\u4F1A\u63D0\u4EA4 ${preview2.subRequests?.length ?? 1} \u4E2A\u68C0\u67E5\u8BF7\u6C42\uFF0C\u53EA\u8F93\u51FA\u53EF\u80FD\u9057\u6F0F\u7684\u533A\u57DF\uFF0C\u4E0D\u751F\u6210\u5207\u7247\u3001\u4E0D\u79FB\u52A8\u68C0\u67E5\u70B9\u3002`
-          })) return;
           await ctx.run("\u6A21\u578B\u8986\u76D6\u68C0\u67E5", () => ctx.summary.checkCoverage(values.start, values.end), () => ctx.summary.stop());
           await ctx.refresh();
         }, { icon: "robot" }),
@@ -46951,13 +47037,6 @@ async function summaryCoveragePage(ctx) {
         button("\u751F\u6210\u8865\u5168\u5019\u9009", async () => {
           const values = target.values();
           ctx.guard();
-          const preview2 = await ctx.summary.previewManual(values.start, values.end);
-          if (!await confirmAction({
-            title: "\u751F\u6210\u8865\u5168\u5019\u9009\uFF1F",
-            cost: true,
-            confirmLabel: "\u751F\u6210",
-            message: `\u4F1A\u63D0\u4EA4 ${preview2.subRequests?.length ?? 1} \u4E2A\u603B\u7ED3\u5B50\u8BF7\u6C42\u3002\u7ED3\u679C\u53EA\u8FDB\u5165\u4E0B\u65B9\u7684\u5F85\u5BA1\u6838\u533A\uFF0C\u4E0D\u4FEE\u6539\u539F\u5207\u7247\u548C\u68C0\u67E5\u70B9\u3002`
-          })) return;
           await ctx.run("\u5B9A\u5411\u8865\u5168", () => ctx.summary.generateSupplement(values.start, values.end, values.instructions), () => ctx.summary.stop());
           await ctx.refresh();
         }, { variant: "primary", icon: "plus" })
@@ -47317,8 +47396,7 @@ async function summarySettingsPage(ctx) {
       next.summary.stageThreshold = values.stageThreshold;
       next.summary.stageMergeCount = values.stageMergeCount;
       saveSettings(next);
-    }, { scope: "global", actions: [button("\u6062\u590D\u9ED8\u8BA4", async () => {
-      if (!await confirmAction({ title: "\u628A\u6279\u6B21\u603B\u7ED3\u63D0\u793A\u8BCD\u6062\u590D\u4E3A\u9ED8\u8BA4\uFF1F", message: "\u6062\u590D\u540E\u4ECD\u9700\u70B9\u51FB\u4FDD\u5B58\u624D\u4F1A\u751F\u6548\u3002", confirmLabel: "\u6062\u590D" })) return;
+    }, { scope: "global", actions: [button("\u6062\u590D\u9ED8\u8BA4", () => {
       overview.set("prompt", DEFAULT_BATCH_OVERVIEW_PROMPT);
     }, { variant: "ghost", small: true, icon: "rotate-left" })] }),
     card(
@@ -47424,13 +47502,11 @@ async function statusCurrentPage(ctx) {
   const view = ctx.memo("status-view", () => ({ mode: "tree" }));
   const sync = async (force) => {
     ctx.guard();
-    if (force && !await confirmAction({
-      title: "\u91CD\u65B0\u8BA1\u7B97\u5F53\u524D\u72B6\u6001\uFF1F",
-      cost: true,
-      confirmLabel: "\u91CD\u65B0\u8BA1\u7B97",
-      message: "\u6309\u5F53\u524D\u63D0\u793A\u8BCD\u548C\u4E0A\u4E00\u697C\u7684\u72B6\u6001\u91CD\u65B0\u8BA1\u7B97\uFF0C\u4F1A\u8986\u76D6\u5BF9\u5F53\u524D\u72B6\u6001\u7684\u624B\u52A8\u4FEE\u6539\u6216\u6062\u590D\u3002"
-    })) return;
-    const snapshot = await ctx.run(force ? "\u91CD\u65B0\u8BA1\u7B97\u72B6\u6001" : "\u72B6\u6001\u8BB0\u5FC6\u540C\u6B65", () => force ? statusCoordinator.recompute() : statusCoordinator.synchronize());
+    const snapshot = await ctx.run(
+      force ? "\u91CD\u65B0\u8BA1\u7B97\u72B6\u6001" : "\u72B6\u6001\u8BB0\u5FC6\u540C\u6B65",
+      () => force ? statusCoordinator.recompute() : statusCoordinator.synchronize(),
+      () => statusCoordinator.stop()
+    );
     const trace2 = statusCoordinator.trace;
     if (trace2?.outcome === "unchanged") toast(trace2.message ?? "\u5F53\u524D\u697C\u5C42\u5DF2\u6709\u5339\u914D\u7684\u5FEB\u7167\uFF0C\u65E0\u9700\u66F4\u65B0\u3002", "info");
     else if (!snapshot || trace2?.outcome !== "completed") toast(trace2?.message ?? "\u8FD9\u6B21\u6CA1\u6709\u5199\u5165\u65B0\u7684\u72B6\u6001\u5FEB\u7167\u3002", "warning");
@@ -47464,12 +47540,6 @@ async function statusCurrentPage(ctx) {
   const undo = await statusCoordinator.tidyUndo(state);
   const tidy = async () => {
     ctx.guard();
-    if (!await confirmAction({
-      title: "\u6574\u7406\u5F53\u524D\u72B6\u6001\uFF1F",
-      cost: true,
-      confirmLabel: "\u5F00\u59CB\u6574\u7406",
-      message: "\u8C03\u7528\u4E00\u6B21\u72B6\u6001\u7AEF\u70B9\uFF1A\u5408\u5E76\u91CD\u590D\u5B57\u6BB5\u548C\u4E8B\u9879\uFF0C\u79FB\u9664\u5DF2\u5B8C\u6210\u4E0E\u5B58\u6863\u7C7B\u5185\u5BB9\u3002\u7ED3\u679C\u4F1A\u5148\u9884\u89C8\uFF0C\u786E\u8BA4\u540E\u624D\u4FDD\u5B58\u3002"
-    })) return;
     const proposal = await ctx.run("\u6574\u7406\u72B6\u6001", () => statusCoordinator.tidy());
     previewTidy(proposal, async () => {
       ctx.guard();
@@ -47538,7 +47608,6 @@ async function statusCurrentPage(ctx) {
       "info",
       `\u5F53\u524D\u72B6\u6001\u662F ${formatTime(undo.createdAt)} \u6574\u7406\u7684\u7ED3\u679C\u3002`,
       button("\u64A4\u9500\u6574\u7406", async () => {
-        if (!await confirmAction({ title: "\u64A4\u9500\u8FD9\u6B21\u6574\u7406\uFF1F", confirmLabel: "\u64A4\u9500", message: "\u6062\u590D\u4E3A\u6574\u7406\u524D\u7684\u72B6\u6001\u3002" })) return;
         ctx.guard();
         await statusCoordinator.undoTidy();
         await ctx.refresh();
@@ -47570,6 +47639,10 @@ async function statusCurrentPage(ctx) {
         "ec-row ec-card-foot",
         button("\u624B\u52A8\u540C\u6B65", () => sync(false), { variant: "primary", icon: "arrows-rotate", disabled: !state.catalog.enabled }),
         button("\u91CD\u65B0\u8BA1\u7B97", () => sync(true), { icon: "rotate", disabled: !state.catalog.enabled }),
+        statusCoordinator.activity.running ? button("\u505C\u6B62", async () => {
+          await statusCoordinator.stop();
+          await ctx.refresh();
+        }, { variant: "danger", icon: "stop" }) : null,
         button("\u6062\u590D\u521D\u59CB\u503C", async () => {
           if (!await confirmAction({ title: "\u628A\u5F53\u524D\u72B6\u6001\u6062\u590D\u4E3A\u521D\u59CB\u503C\uFF1F", confirmLabel: "\u6062\u590D" })) return;
           ctx.guard();
@@ -48341,12 +48414,6 @@ function recallContinuityPage(ctx) {
       h("div", "ec-row ec-card-foot", button("\u68C0\u7D22", async () => {
         const { query } = manual.values();
         ctx.guard();
-        if (getSettings().continuity.supplement.allowPaid && !await confirmAction({
-          title: "\u8FDB\u884C\u8865\u5145\u68C0\u7D22\uFF1F",
-          cost: true,
-          confirmLabel: "\u68C0\u7D22",
-          message: "\u5F53\u524D\u8BBE\u7F6E\u5141\u8BB8\u8C03\u7528\u5411\u91CF\u4E0E\u91CD\u6392\u5E8F\u7AEF\u70B9\u3002"
-        })) return;
         const result = await recallCoordinator.supplementPreview(query, ctx.signal);
         if (ctx.signal.aborted) return;
         fill(
@@ -48497,7 +48564,7 @@ async function recallPreferencesPage(ctx) {
       { key: "condition", label: "\u9002\u7528\u6761\u4EF6", type: "textarea", rows: 2, value: current?.condition ?? "", hint: "\u7559\u7A7A\u8868\u793A\u59CB\u7EC8\u9002\u7528" },
       { key: "rule", label: "\u521B\u4F5C\u8981\u6C42", type: "textarea", rows: 5, value: current?.rule ?? "", required: true },
       { key: "source", label: "\u6765\u6E90", type: "textarea", rows: 2, value: current?.source ?? "\u7528\u6237\u624B\u5DE5\u586B\u5199" },
-      { key: "confirmed", label: "\u5DF2\u4EBA\u5DE5\u786E\u8BA4", type: "switch", value: current?.confirmed ?? false, hint: "\u53EA\u6709\u5DF2\u786E\u8BA4\u7684\u89C4\u5219\u624D\u4F1A\u6CE8\u5165" },
+      { key: "confirmed", label: "\u5DF2\u4EBA\u5DE5\u786E\u8BA4", type: "switch", value: current?.confirmed ?? true, hint: "\u53EA\u6709\u5DF2\u786E\u8BA4\u7684\u89C4\u5219\u624D\u4F1A\u6CE8\u5165" },
       { key: "enabled", label: "\u542F\u7528", type: "switch", value: current?.enabled ?? true }
     ], { className: "is-single" });
     formModal(current ? `\u7F16\u8F91\u521B\u4F5C\u8981\u6C42 \xB7 ${current.title}` : "\u6DFB\u52A0\u521B\u4F5C\u8981\u6C42", target, async (values) => {
@@ -48652,8 +48719,7 @@ function recallDiagnosticsPage(ctx) {
   const result = h("div", "ec-stack");
   return stack2(
     card("\u6700\u8FD1\u7684\u53EC\u56DE", { description: "\u53EA\u4FDD\u7559\u672C\u6B21\u9875\u9762\u4F1A\u8BDD\u4E2D\u6700\u8FD1 10 \u6B21\u3002", actions: history.length ? [
-      button("\u5BFC\u51FA", async () => {
-        if (!await confirmAction({ title: "\u5BFC\u51FA\u53EC\u56DE\u8BB0\u5F55\uFF1F", message: "\u6587\u4EF6\u5305\u542B\u67E5\u8BE2\u548C\u6CE8\u5165\u6B63\u6587\uFF0C\u53EF\u80FD\u542B\u6709\u79C1\u4EBA\u5267\u60C5\u3002", confirmLabel: "\u5BFC\u51FA" })) return;
+      button("\u5BFC\u51FA", () => {
         download("echoes-recall-traces.json", JSON.stringify(redactLog({ recall: history }), null, 2));
       }, { variant: "ghost", small: true, icon: "download" }),
       button("\u6E05\u7A7A", async () => {
@@ -48667,7 +48733,6 @@ function recallDiagnosticsPage(ctx) {
       test.node,
       h("div", "ec-row ec-card-foot", button("\u8FD0\u884C\u6D4B\u8BD5", async () => {
         const values = test.values();
-        if (!await confirmAction({ title: "\u8FD0\u884C\u53EC\u56DE\u6D4B\u8BD5\uFF1F", message: "\u53EF\u80FD\u8C03\u7528\u5411\u91CF\u4E0E\u91CD\u6392\u5E8F\u7AEF\u70B9\u3002", cost: true, confirmLabel: "\u8FD0\u884C" })) return;
         const run = await ctx.run("\u9694\u79BB\u53EC\u56DE\u6D4B\u8BD5", () => recallCoordinator.preview([], values.query));
         ctx.guard();
         const ids = /* @__PURE__ */ new Set([
@@ -48882,7 +48947,7 @@ function discussionPage(ctx) {
   const results = h("div", "ec-discussion-results");
   const idle = empty("\u8FD8\u6CA1\u6709\u8BA8\u8BBA\u56DE\u590D\u3002\u53D1\u9001\u540E\u53EF\u7EE7\u7EED\u8FFD\u95EE\uFF0C\u95EE\u7B54\u53EA\u4FDD\u7559\u5728\u672C\u9875\u4E2D\uFF0C\u4E0D\u4F1A\u5199\u5165\u804A\u5929\u3002");
   const findRun = (runId) => discussionCoordinator.history(ctx.chatId).find((run) => run.id === runId);
-  const discussionBlocked = (history) => Boolean(discussionCoordinator.running) || history.some((run) => run.status === "decision_required");
+  const discussionBlocked = (_history) => Boolean(discussionCoordinator.running);
   const regenerationTarget = (runId) => {
     const history = discussionCoordinator.history(ctx.chatId);
     if (discussionBlocked(history)) return;
@@ -48896,11 +48961,10 @@ function discussionPage(ctx) {
     const target = regenerationTarget(runId);
     if (!target) return;
     const { laterTurns } = target;
-    if (!await confirmAction({
+    if (laterTurns > 0 && !await confirmAction({
       title: "\u91CD\u65B0\u751F\u6210\u56DE\u590D\uFF1F",
-      cost: true,
       confirmLabel: "\u91CD\u65B0\u751F\u6210",
-      message: "\u4F1A\u518D\u6B21\u8BF7\u6C42\u751F\u6210\u7AEF\u70B9\uFF0C\u6210\u529F\u540E\u624D\u4F1A\u66FF\u6362\u539F\u56DE\u590D\u3002" + (laterTurns ? `\u4EC5\u5728\u91CD\u65B0\u751F\u6210\u6210\u529F\u540E\uFF0C\u624D\u4F1A\u79FB\u9664\u5176\u540E\u7684 ${laterTurns} \u8F6E\u95EE\u7B54\u3002` : "")
+      message: `\u4EC5\u5728\u91CD\u65B0\u751F\u6210\u6210\u529F\u540E\uFF0C\u624D\u4F1A\u79FB\u9664\u5176\u540E\u7684 ${laterTurns} \u8F6E\u95EE\u7B54\u3002`
     })) return;
     ctx.guard();
     const current = regenerationTarget(runId);
@@ -48949,20 +49013,13 @@ function discussionPage(ctx) {
         });
         const resume = button("\u5207\u6362\u5230\u4E0B\u4E00\u7AEF\u70B9", async () => {
           ctx.guard();
-          if (!await confirmAction({
-            title: "\u5207\u6362\u5230\u4E0B\u4E00\u7AEF\u70B9\uFF1F",
-            cost: true,
-            confirmLabel: "\u5207\u6362",
-            message: "\u4E0A\u4E00\u4E2A\u8BF7\u6C42\u53EF\u80FD\u5DF2\u7ECF\u5B8C\u6210\u5E76\u8BA1\u8D39\u3002\u4F1A\u7528\u540C\u4E00\u4EFD\u4E0A\u4E0B\u6587\u5411\u4E0B\u4E00\u4E2A\u7AEF\u70B9\u53D1\u8D77\u65B0\u8BF7\u6C42\u3002"
-          })) return;
-          ctx.guard();
           await discussionCoordinator.continue(runId);
         }, { small: true, icon: "forward" });
-        const discard = button("\u4FDD\u7559\u539F\u8BB0\u5F55", () => {
+        const discard = button("\u653E\u5F03\u672C\u6761", () => {
           ctx.guard();
           const current = findRun(runId);
-          if (!discussionCoordinator.running && current?.status === "decision_required" && current.replaces) {
-            discussionCoordinator.discardRegeneration(runId);
+          if (!discussionCoordinator.running && current?.status === "decision_required") {
+            discussionCoordinator.dismissDecision(runId);
           }
         }, { small: true, variant: "ghost" });
         const decisionActions = h("div", "ec-row", resume, discard);
@@ -49034,9 +49091,10 @@ function discussionPage(ctx) {
       const decisionRequired = run.status === "decision_required";
       view.resume.hidden = !decisionRequired || !run.result?.decisionRequired?.nextEndpointId;
       view.resume.disabled = Boolean(running2);
-      view.discard.hidden = !decisionRequired || !run.replaces;
+      view.discard.textContent = run.replaces ? "\u4FDD\u7559\u539F\u8BB0\u5F55" : "\u653E\u5F03\u672C\u6761";
+      view.discard.hidden = !decisionRequired;
       view.discard.disabled = Boolean(running2);
-      view.decisionActions.hidden = view.resume.hidden && view.discard.hidden;
+      view.decisionActions.hidden = !decisionRequired;
       const attempts = run.result?.attempts;
       view.attempts.hidden = !attempts?.length;
       if (view.renderedAttempts !== attempts) {
@@ -49117,8 +49175,7 @@ function discussionPresetsPage(ctx) {
       settings.systemPrompt = values.systemPrompt;
     }), {
       scope: "global",
-      actions: [button("\u6062\u590D\u9ED8\u8BA4", async () => {
-        if (!await confirmAction({ title: "\u6062\u590D\u9ED8\u8BA4\u7CFB\u7EDF\u63D0\u793A\u8BCD\uFF1F", message: "\u6062\u590D\u540E\u4ECD\u9700\u70B9\u51FB\u4FDD\u5B58\u624D\u4F1A\u751F\u6548\u3002", confirmLabel: "\u6062\u590D" })) return;
+      actions: [button("\u6062\u590D\u9ED8\u8BA4", () => {
         system.set("systemPrompt", DEFAULT_DISCUSSION_SYSTEM_PROMPT);
       }, { variant: "ghost", small: true, icon: "rotate-left" })]
     })
@@ -49385,7 +49442,7 @@ async function editGroup(kind, group, copy, done) {
 }
 async function editEndpoint(kind, group, current, job, done) {
   const credentials = await echoesApi.listCredentials();
-  const locked = kind === "embedding" && Boolean(current) && await spaceInUse(group);
+  const inUse = kind === "embedding" && Boolean(current) && await spaceInUse(group);
   const generation = current;
   const target = form([
     { key: "name", label: "\u7AEF\u70B9\u540D\u79F0", value: current?.name ?? "", required: true },
@@ -49402,8 +49459,7 @@ async function editEndpoint(kind, group, current, job, done) {
       label: "\u6A21\u578B",
       value: current?.model ?? "",
       required: true,
-      readonly: locked,
-      hint: locked ? "\u5DF2\u6709\u68C0\u7D22\u96C6\u5408\u4F7F\u7528\u8FD9\u4E2A\u5411\u91CF\u7A7A\u95F4\uFF1B\u6362\u6A21\u578B\u8BF7\u5148\u521B\u5EFA\u65B0\u7A7A\u95F4" : "\u53EF\u4EE5\u624B\u52A8\u586B\u5199\uFF0C\u4E5F\u53EF\u4EE5\u83B7\u53D6\u6A21\u578B\u5217\u8868\u540E\u4ECE\u4E0B\u65B9\u9009\u62E9"
+      hint: inUse ? "\u5DF2\u6709\u68C0\u7D22\u96C6\u5408\u4F7F\u7528\u8FD9\u4E2A\u5411\u91CF\u7A7A\u95F4\uFF1B\u82E5\u66F4\u6362\u4E0D\u540C\u5E95\u5C42\u6A21\u578B\u6216\u7EF4\u5EA6\uFF0C\u8BF7\u65B0\u5EFA\u5411\u91CF\u7A7A\u95F4\u5E76\u91CD\u5EFA\u7D22\u5F15" : "\u53EF\u4EE5\u624B\u52A8\u586B\u5199\uFF0C\u4E5F\u53EF\u4EE5\u83B7\u53D6\u6A21\u578B\u5217\u8868\u540E\u4ECE\u4E0B\u65B9\u9009\u62E9"
     },
     {
       key: "timeoutMs",
@@ -49420,7 +49476,7 @@ async function editEndpoint(kind, group, current, job, done) {
       label: "\u5141\u8BB8\u8BBF\u95EE\u672C\u673A\u6216\u5C40\u57DF\u7F51\u5730\u5740",
       type: "switch",
       value: current?.allowPrivateNetwork ?? false,
-      hint: "\u53EA\u5BF9\u81EA\u5DF1\u4FE1\u4EFB\u7684\u5730\u5740\u5F00\u542F"
+      hint: "\u4EC5\u5728\u670D\u52A1\u7AEF\u663E\u5F0F\u5F00\u542F ECHOES_BLOCK_PRIVATE_NETWORK=1 \u65F6\u751F\u6548"
     },
     ...kind === "generation" ? [
       { key: "temperature", label: "Temperature", type: "number", min: 0, max: 2, step: 0.1, value: generation?.temperature ?? 0.7 },
@@ -49428,7 +49484,7 @@ async function editEndpoint(kind, group, current, job, done) {
       { key: "jsonMode", label: "JSON \u54CD\u5E94\u6A21\u5F0F", type: "switch", value: generation?.jsonMode ?? false, hint: "\u53EA\u5728\u4F9B\u5E94\u5546\u652F\u6301\u65F6\u5F00\u542F" }
     ] : []
   ]);
-  const catalog = modelCatalog(target.control("model"), locked);
+  const catalog = modelCatalog(target.control("model"), false);
   let version2 = 0;
   const input2 = () => ({
     baseUrl: target.control("baseUrl").value,
@@ -49795,7 +49851,6 @@ function rebuildIndex(ctx, collection, repair) {
   if (!groups.length) throw new Error("\u6CA1\u6709\u4E0E\u8FD9\u4E2A\u96C6\u5408\u7684\u5411\u91CF\u7A7A\u95F4\u548C\u7EF4\u5EA6\u5339\u914D\u7684\u7AEF\u70B9\u7EC4\u3002");
   const target = form([{ key: "group", label: "\u5411\u91CF\u7AEF\u70B9\u7EC4", type: "select", value: groups[0].id, options: groups.map((group) => [group.id, group.name]) }], { className: "is-single" });
   formModal(repair ? `\u4FEE\u590D\u672A\u5C31\u7EEA\u7684\u5411\u91CF \xB7 ${collection.collection.name}` : `\u91CD\u5EFA\u5168\u90E8\u5411\u91CF \xB7 ${collection.collection.name}`, target, async (values) => {
-    if (!await confirmAction({ title: repair ? "\u91CD\u8BD5\u672A\u5C31\u7EEA\u7684\u6587\u6863\uFF1F" : "\u91CD\u65B0\u5411\u91CF\u5316\u5168\u90E8\u6587\u6863\uFF1F", cost: true, confirmLabel: "\u5F00\u59CB" })) return false;
     const settings = getSettings();
     const input2 = {
       collectionIds: [collection.collection.id],
@@ -49828,7 +49883,7 @@ function rebuildIndex(ctx, collection, repair) {
     }
     modal("\u7D22\u5F15\u5904\u7406\u7ED3\u679C", lazy2("\u5B8C\u6574\u7ED3\u679C", results.length === 1 ? result : results));
     await ctx.refresh();
-  }, { size: "small", saveLabel: "\u4E0B\u4E00\u6B65" });
+  }, { size: "small", saveLabel: repair ? "\u5F00\u59CB\u4FEE\u590D" : "\u5F00\u59CB\u91CD\u5EFA" });
 }
 function importDocuments(ctx, collection) {
   const groups = compatibleGroups(collection);
@@ -49847,7 +49902,6 @@ function importDocuments(ctx, collection) {
     const settings = getSettings();
     const embeddingGroup = groups.find((group) => group.id === values.group);
     if (!documents.length) throw new Error("\u6CA1\u6709\u53EF\u4EE5\u5BFC\u5165\u7684\u6587\u6863\u3002");
-    if (!await confirmAction({ title: `\u5BFC\u5165 ${documents.length} \u7BC7\u6587\u6863\uFF1F`, cost: Boolean(embeddingGroup), confirmLabel: "\u5BFC\u5165" })) return false;
     const results = [];
     for (let offset = 0; offset < documents.length; offset += 100) {
       ctx.guard();
@@ -50387,6 +50441,27 @@ function monotonicMapping(source, target) {
   }
   return mapping;
 }
+function bestEffortMapping(source, target) {
+  if (source.length === 0 || target.length < source.length) return null;
+  const targetById = new Map(target.map((item) => [item.stableId, item]));
+  const mapping = [];
+  const usedIndexes = /* @__PURE__ */ new Set();
+  for (const item of source) {
+    const byId = targetById.get(item.stableId);
+    const candidate = byId && byId.role === item.role && !usedIndexes.has(byId.index) ? byId : target[item.index]?.role === item.role && !usedIndexes.has(item.index) ? target[item.index] : void 0;
+    if (!candidate) return null;
+    usedIndexes.add(candidate.index);
+    mapping.push({
+      sourceStableId: item.stableId,
+      targetIndex: candidate.index,
+      targetStableId: candidate.stableId
+    });
+  }
+  return mapping;
+}
+function echoesOnlyFingerprint(entries) {
+  return sha256Hex(stableJson(entries.filter((entry) => Boolean(echoesKind(entry)))));
+}
 function replacement(value, replacements) {
   return typeof value === "string" ? replacements.get(value) ?? value : value;
 }
@@ -50629,8 +50704,16 @@ var EchoesBackupManager = class {
       statusSnapshots: snapshots(item),
       ...compression(item.message) ? { compression: compression(item.message) } : {}
     }));
-    const worldbookEntries = entries.filter(persistentEchoesEntry).map(portableEntry);
-    worldbookEntries.forEach(validatePortableEntry);
+    const worldbookEntries = entries.filter(persistentEchoesEntry).flatMap((entry) => {
+      try {
+        const portable = portableEntry(entry);
+        validatePortableEntry(portable);
+        return [portable];
+      } catch (error62) {
+        console.warn(`[Echoes] Skipping invalid worldbook entry (uid=${entry.uid}) during backup export:`, error62);
+        return [];
+      }
+    });
     const value = {
       formatVersion: 1,
       appVersion: ECHOES_BUILD_INFO.appVersion,
@@ -50666,7 +50749,9 @@ var EchoesBackupManager = class {
     if (restoreGlobalSettings && backup.globalSettings) parseImportedSettings(backup.globalSettings);
     const { chatId, worldbookName } = currentWorldbook();
     const target = await describeChat();
-    const mappedMessages2 = mode === "equivalent_chat" ? exactMapping(backup.messages, target) ?? monotonicMapping(backup.messages, target) : [];
+    const exactOrMonotonic = mode === "equivalent_chat" ? exactMapping(backup.messages, target) ?? monotonicMapping(backup.messages, target) : [];
+    const fallbackMapped = mode === "equivalent_chat" && !exactOrMonotonic ? bestEffortMapping(backup.messages, target) : null;
+    const mappedMessages2 = exactOrMonotonic ?? fallbackMapped;
     if (mode === "equivalent_chat" && (!mappedMessages2 || mappedMessages2.length !== backup.messages.length)) {
       throw new Error("The target transcript is missing messages or contains ambiguous swipe matches.");
     }
@@ -50677,13 +50762,14 @@ var EchoesBackupManager = class {
       targetChatId: chatId,
       targetWorldbookName: worldbookName,
       targetTranscriptFingerprint: await targetTranscriptFingerprint(target),
-      targetWorldbookFingerprint: await sha256Hex(stableJson(entries)),
+      targetWorldbookFingerprint: await echoesOnlyFingerprint(entries),
       restoreGlobalSettings: restoreGlobalSettings && Boolean(backup.globalSettings),
       mappedMessages: mappedMessages2 ?? [],
       echoesEntriesToReplace: entries.filter((entry) => Boolean(echoesKind(entry))).length,
       statusSnapshotsToReplace: backup.messages.reduce((sum, item) => sum + item.statusSnapshots.length, 0),
       compressionMarkersToReplace: backup.messages.filter((item) => item.compression).length,
       warnings: [
+        ...fallbackMapped ? ["\u90E8\u5206\u6D88\u606F\u6B63\u6587\u4E0E\u5907\u4EFD\u65F6\u7565\u6709\u6539\u52A8\uFF0C\u5DF2\u6309\u697C\u5C42\u4E0E\u89D2\u8272\u5C3D\u529B\u5339\u914D\u6062\u590D\u3002"] : [],
         "Existing Echoes-owned target data will be replaced after a safety backup is created.",
         "Derived retrieval collections are not restored and must be rebuilt.",
         "Stale or unverifiable summaries remain stale; indexing cannot validate their bodies."
@@ -50700,7 +50786,7 @@ var EchoesBackupManager = class {
       throw new Error("The target transcript changed after restore preview.");
     }
     if (plan.mode === "equivalent_chat") {
-      const mappedMessages2 = exactMapping(backup.messages, target) ?? monotonicMapping(backup.messages, target);
+      const mappedMessages2 = exactMapping(backup.messages, target) ?? monotonicMapping(backup.messages, target) ?? bestEffortMapping(backup.messages, target);
       if (!mappedMessages2 || stableJson(mappedMessages2) !== stableJson(plan.mappedMessages)) {
         throw new Error("The target transcript mapping changed after restore preview.");
       }
@@ -50722,8 +50808,8 @@ var EchoesBackupManager = class {
       const baselineTarget = await this.assertRestoreTarget(backup, plan);
       const originalEntries = structuredClone(await api.getWorldbook(current.worldbookName));
       assertWorldbookOwner(originalEntries, current.chatId);
-      if (await sha256Hex(stableJson(originalEntries)) !== plan.targetWorldbookFingerprint) {
-        throw new Error("\u4E16\u754C\u4E66\u5DF2\u5728\u9884\u68C0\u540E\u53D8\u5316\uFF0C\u672A\u6267\u884C\u6062\u590D\uFF0C\u8BF7\u91CD\u65B0\u9884\u68C0\u3002");
+      if (await echoesOnlyFingerprint(originalEntries) !== plan.targetWorldbookFingerprint) {
+        throw new Error("Echoes \u4E16\u754C\u4E66\u6761\u76EE\u5DF2\u5728\u9884\u68C0\u540E\u53D8\u5316\uFF0C\u672A\u6267\u884C\u6062\u590D\uFF0C\u8BF7\u91CD\u65B0\u9884\u68C0\u3002");
       }
       const safetyBackup = await this.create(plan.restoreGlobalSettings);
       const safetyText = serializeBackup(safetyBackup);
@@ -50931,7 +51017,6 @@ async function backupPage(ctx) {
           ...plan.warnings.map((warning) => callout("warning", warning)),
           lazy2("\u9884\u68C0\u8BE6\u60C5", plan)
         ], { size: "large", primary: { label: "\u5148\u5BFC\u51FA\u5B89\u5168\u5907\u4EFD\uFF0C\u518D\u6062\u590D", danger: true, run: async () => {
-          if (!await confirmAction({ title: "\u786E\u8BA4\u6062\u590D\uFF1F", message: "\u6062\u590D\u524D\u4F1A\u81EA\u52A8\u4E0B\u8F7D\u4E00\u4EFD\u5F53\u524D\u6570\u636E\u7684\u5B89\u5168\u5907\u4EFD\u3002", danger: true, confirmLabel: "\u6062\u590D" })) return false;
           ctx.guard();
           const result = await ctx.run("\u6062\u590D\u5907\u4EFD", () => manager.restore(backup, plan, (safety, text2) => download(`echoes-safety-${safety.backupId}.json`, text2)));
           modal("\u6062\u590D\u5B8C\u6210", lazy2("\u6062\u590D\u7ED3\u679C", result.result));
@@ -50968,7 +51053,6 @@ async function backupPage(ctx) {
             { label: "\u67E5\u770B\u5FEB\u7167", icon: "eye", onSelect: () => modal(record3.label, lazy2("\u64CD\u4F5C\u524D\u540E", record3), { size: "large" }) },
             { label: "\u5BFC\u51FA\u5FEB\u7167", icon: "download", onSelect: () => download(`echoes-operation-${record3.id}.json`, JSON.stringify(record3, null, 2)) },
             { label: "\u6E05\u9664\u8FD9\u6761\u8BB0\u5F55", icon: "trash", onSelect: async () => {
-              if (!await confirmAction({ title: "\u6E05\u9664\u8FD9\u6761\u64A4\u9500\u8BB0\u5F55\uFF1F", message: "\u53EA\u5220\u9664\u64A4\u9500\u5FEB\u7167\uFF0C\u4E0D\u6539\u53D8\u5F53\u524D\u8BB0\u5FC6\u3002", confirmLabel: "\u6E05\u9664" })) return;
               ctx.guard();
               await forgetMemoryUndo(worldbook, ctx.chatId, record3.id);
               await ctx.refresh();
@@ -51126,10 +51210,8 @@ function withoutEchoes(value) {
 }
 function resetMessagePatch(message, index) {
   const swipes = Array.isArray(message.swipes) && message.swipes.length ? message.swipes.map(String) : [String(message.mes ?? message.message ?? "")];
-  const selected = Number(message.swipe_id ?? 0);
-  if (!Number.isInteger(selected) || selected < 0 || selected >= swipes.length) {
-    throw new Error(`\u7B2C ${index} \u5C42\u7684\u56DE\u590D\u5206\u652F\u7F16\u53F7\u65E0\u6548\uFF0C\u8BF7\u5148\u5728\u9152\u9986\u4FEE\u590D\u8BE5\u6D88\u606F\u3002`);
-  }
+  const rawSelected = Number(message.swipe_id ?? 0);
+  const selected = Number.isInteger(rawSelected) ? Math.max(0, Math.min(swipes.length - 1, rawSelected)) : 0;
   const beforeData = swipes.map((_, swipe) => object2(message.variables?.[swipe]) ?? object2(message.swipes_data?.[swipe]?.variables) ?? object2(message.swipes_data?.[swipe]) ?? {});
   const beforeInfo = swipes.map((_, swipe) => structuredClone(object2(message.swipe_info?.[swipe]) ?? {}));
   beforeInfo[selected] = { ...beforeInfo[selected], ...structuredClone(object2(message.extra) ?? {}) };
@@ -51769,9 +51851,22 @@ var EchoesApp = class {
     this.main.setAttribute("aria-busy", "true");
     if (!this.memos.has(chatId)) this.memos.set(chatId, /* @__PURE__ */ new Map());
     const memo2 = this.memos.get(chatId);
+    let boundWorldbook = worldbook;
     const guard = () => {
-      if ((SillyTavern.getContext().chatId ?? "") !== chatId || (window.TavernHelper?.getChatWorldbookName("current") ?? null) !== worldbook)
-        throw new Error("\u5F53\u524D\u804A\u5929\u6216\u4E16\u754C\u4E66\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u9875\u9762\u540E\u64CD\u4F5C\u3002");
+      if ((SillyTavern.getContext().chatId ?? "") !== chatId) {
+        throw new Error("\u5F53\u524D\u804A\u5929\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u9875\u9762\u540E\u64CD\u4F5C\u3002");
+      }
+      const liveWorldbook = window.TavernHelper?.getChatWorldbookName("current") ?? null;
+      if (boundWorldbook === null && liveWorldbook !== null) {
+        boundWorldbook = liveWorldbook;
+        ctx.worldbook = liveWorldbook;
+        this.contextLabel.textContent = this.contextText(chatId, liveWorldbook);
+        this.contextLabel.title = this.contextLabel.textContent;
+        return;
+      }
+      if (liveWorldbook !== boundWorldbook) {
+        throw new Error("\u5F53\u524D\u804A\u5929\u4E16\u754C\u4E66\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u9875\u9762\u540E\u64CD\u4F5C\u3002");
+      }
     };
     const ctx = {
       route: this.route,
@@ -52070,7 +52165,7 @@ function installTaskHealth(summary) {
     const backlog = { kind: "summary", pending: status.pendingCount, calls: batches * 2 };
     if (!state.catalog.autoRun) return { lag: null, backlog };
     const behind = status.pendingCount - size;
-    return { lag: { behind, message: status.reason, category: "manual" }, backlog };
+    return { lag: { behind, message: status.reason, category: "safe" }, backlog };
   });
   taskHealth.setProbe("extraction", async () => {
     const book = currentBook();
@@ -52083,7 +52178,7 @@ function installTaskHealth(summary) {
     const pause = extractionCoordinator.pauseReason();
     if (!state.catalog.automation.enabled || pause?.startsWith("\u7528\u6237\u505C\u6B62\u4E86")) return { lag: null, backlog };
     const message = pause ?? "\u7ED3\u6784\u5316\u8BB0\u5FC6\u6CA1\u6709\u8DDF\u4E0A\u804A\u5929\u8FDB\u5EA6\uFF0C\u53EF\u80FD\u56E0\u4E3A\u4E4B\u524D\u7684\u4EFB\u52A1\u4E2D\u65AD\u3002";
-    return { lag: { behind: pending - size, message, category: "manual" }, backlog };
+    return { lag: { behind: pending - size, message, category: pause ? "manual" : "safe" }, backlog };
   });
   taskHealth.setProbe("status", async () => {
     const book = currentBook();
@@ -52096,7 +52191,7 @@ function installTaskHealth(summary) {
     const behind = lastAssistantIndex2() - (latest?.messageIndex ?? -1);
     const backlog = { kind: "status", pending: Math.max(0, behind), calls: behind > 0 ? 1 : 0 };
     if (!state.catalog.autoUpdate) return { lag: null, backlog };
-    return { lag: { behind, message: "\u72B6\u6001\u8BB0\u5FC6\u6CA1\u6709\u8DDF\u4E0A\u804A\u5929\u8FDB\u5EA6\uFF0C\u53EF\u80FD\u56E0\u4E3A\u4E4B\u524D\u7684\u66F4\u65B0\u5931\u8D25\u6216\u4E2D\u65AD\u3002", category: "manual" }, backlog };
+    return { lag: { behind, message: "\u72B6\u6001\u8BB0\u5FC6\u6CA1\u6709\u8DDF\u4E0A\u804A\u5929\u8FDB\u5EA6\uFF0C\u53EF\u80FD\u56E0\u4E3A\u4E4B\u524D\u7684\u66F4\u65B0\u5931\u8D25\u6216\u4E2D\u65AD\u3002", category: "safe" }, backlog };
   });
   const events = SillyTavern.getContext().eventSource;
   const floor = () => {
