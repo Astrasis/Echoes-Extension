@@ -23018,13 +23018,13 @@ function splitSummaryMessages(messages2, config2 = DEFAULT_SUMMARY_BATCHING) {
       let end = Math.min(message.content.length, start + maximum - characters);
       if (end < message.content.length && end - start > 200) {
         const searchStart = start + Math.floor((end - start) * 0.75);
-        const paragraphBreak = message.content.lastIndexOf("\n\n", end);
-        const lineBreak = message.content.lastIndexOf("\n", end);
+        const paragraphBreak = end >= 2 ? message.content.lastIndexOf("\n\n", end - 2) : -1;
+        const lineBreak = end >= 1 ? message.content.lastIndexOf("\n", end - 1) : -1;
         if (paragraphBreak >= searchStart) end = paragraphBreak + 2;
         else if (lineBreak >= searchStart) end = lineBreak + 1;
       }
       if (end < message.content.length && /[\uD800-\uDBFF]/.test(message.content[end - 1])) end--;
-      if (end === start) {
+      if (end <= start) {
         finish();
         continue;
       }
@@ -23033,7 +23033,7 @@ function splitSummaryMessages(messages2, config2 = DEFAULT_SUMMARY_BATCHING) {
       part.ranges.push({ messageId: message.id, start, end });
       characters += content.length;
       start = end;
-      if (characters >= maximum - 1) finish();
+      if (start < message.content.length || characters >= maximum - 1) finish();
     }
   }
   finish();
@@ -24485,7 +24485,7 @@ var init_client = __esm({
 
 // src/shared/build-info.ts
 init_domain();
-var ECHOES_BUILD_INFO = { appVersion: "4.3.0", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
+var ECHOES_BUILD_INFO = { appVersion: "4.3.1", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
 
 // src/extension/summary/summary-coordinator.ts
 init_summary_prompts();
