@@ -19739,14 +19739,24 @@ var businessRegexValueSchema = external_exports.object({
   pattern: external_exports.string().max(4e3),
   flags: external_exports.string().max(8),
   enabled: external_exports.boolean().default(true)
-}).strict().superRefine((value, context) => {
+}).superRefine((value, context) => {
   try {
     new RegExp(value.pattern, value.flags);
   } catch (error62) {
     context.addIssue({ code: "custom", message: `\u6B63\u5219\u65E0\u6CD5\u7F16\u8BD1\uFF1A${error62 instanceof Error ? error62.message : String(error62)}` });
   }
 });
-var businessRegexSettingsSchema = external_exports.partialRecord(external_exports.enum(BUSINESS_REGEX_RULES.map((rule) => rule.id)), businessRegexValueSchema);
+var KNOWN_BUSINESS_REGEX_IDS = new Set(BUSINESS_REGEX_RULES.map((rule) => rule.id));
+var businessRegexPartialRecordSchema = external_exports.partialRecord(
+  external_exports.enum(BUSINESS_REGEX_RULES.map((rule) => rule.id)),
+  businessRegexValueSchema
+);
+var businessRegexSettingsSchema = external_exports.preprocess((raw) => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  return Object.fromEntries(
+    Object.entries(raw).filter(([key]) => KNOWN_BUSINESS_REGEX_IDS.has(key))
+  );
+}, businessRegexPartialRecordSchema);
 function businessRegex(id, settings = {}) {
   const rule = settings[id] ?? BUSINESS_REGEX_RULES.find((entry) => entry.id === id);
   return new RegExp("enabled" in rule && !rule.enabled ? "(?!)" : rule.pattern, rule.flags);
@@ -20056,20 +20066,28 @@ function parseProviderJsonObject(raw, label, requiredKey, rules = {}) {
 
 // src/shared/continuity.ts
 var storyTimeSchema = external_exports.string().trim().max(4e3);
-var continuitySchema = external_exports.object({
+var continuityKnowledgeItemShape = {
+  character: external_exports.string().trim().min(1).max(240),
+  state: external_exports.enum(["known", "believed", "suspected", "misunderstood", "unknown"]),
+  claim: external_exports.string().trim().min(1).max(4e3),
+  learnedTime: storyTimeSchema.optional()
+};
+var continuityBaseShape = {
   eventTime: storyTimeSchema.optional(),
   learnedTime: storyTimeSchema.optional(),
   validFrom: storyTimeSchema.optional(),
   validUntil: storyTimeSchema.optional(),
   validity: external_exports.enum(["current", "historical", "superseded"]).optional(),
   changeKind: external_exports.enum(["fact_change", "knowledge_change", "canon_correction", "unclassified"]).optional(),
-  note: external_exports.string().max(4e3).optional(),
-  knowledge: external_exports.array(external_exports.object({
-    character: external_exports.string().trim().min(1).max(240),
-    state: external_exports.enum(["known", "believed", "suspected", "misunderstood", "unknown"]),
-    claim: external_exports.string().trim().min(1).max(4e3),
-    learnedTime: storyTimeSchema.optional()
-  }).strict()).max(50).optional()
+  note: external_exports.string().max(4e3).optional()
+};
+var continuitySchema = external_exports.object({
+  ...continuityBaseShape,
+  knowledge: external_exports.array(external_exports.object(continuityKnowledgeItemShape)).max(50).optional()
+});
+var strictContinuitySchema = external_exports.object({
+  ...continuityBaseShape,
+  knowledge: external_exports.array(external_exports.object(continuityKnowledgeItemShape).strict()).max(50).optional()
 }).strict();
 var aliasSchema = external_exports.array(external_exports.string().trim().min(1).max(240)).max(100);
 var continuitySettingsSchema = external_exports.object({
