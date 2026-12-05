@@ -595,6 +595,9 @@ function randomUuid() {
   const hex3 = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   return `${hex3.slice(0, 8)}-${hex3.slice(8, 12)}-${hex3.slice(12, 16)}-${hex3.slice(16, 20)}-${hex3.slice(20)}`;
 }
+function sha256HexSync(value) {
+  return Array.from(sha256(new TextEncoder().encode(value)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 async function sha256Hex(value) {
   const bytes = new TextEncoder().encode(value);
   const digest = typeof globalThis.crypto?.subtle?.digest === "function" ? new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes)) : sha256(bytes);
@@ -21722,6 +21725,7 @@ var init_schemas3 = __esm({
         enabled: external_exports.boolean().default(false)
       }).default({ enabled: false }),
       lastProcessedMessageId: external_exports.string().max(240).optional(),
+      lastProcessedMessageHash: external_exports.string().regex(/^[a-f0-9]{64}$/).optional(),
       updatedAt: external_exports.string().datetime()
     }).superRefine((catalog, context) => {
       const typeIds = catalog.types.map((type) => type.id);
@@ -23523,7 +23527,17 @@ function uniqueId(prefix) {
   return `${prefix}_${randomUuid().replaceAll("-", "")}`;
 }
 function normalizeTemplates(raw2) {
-  const templates = Array.isArray(raw2) ? raw2.map((item) => memoryTypeTemplateSchema.parse(item)) : OPTIONAL_MEMORY_TEMPLATES;
+  let templates;
+  if (Array.isArray(raw2)) {
+    templates = [];
+    for (const item of raw2) {
+      const parsed = memoryTypeTemplateSchema.safeParse(item);
+      if (parsed.success) templates.push(parsed.data);
+      else console.warn("[Echoes] Skipping invalid custom memory type template in saved settings:", parsed.error.issues);
+    }
+  } else {
+    templates = OPTIONAL_MEMORY_TEMPLATES;
+  }
   return [
     ...structuredClone(BUILT_IN_MEMORY_TEMPLATES),
     ...structuredClone(templates.filter((template2) => !BUILT_IN_MEMORY_TEMPLATE_IDS.has(template2.id))).map((template2) => ({ ...upgradeLegacyMemoryType(template2), builtIn: false }))
@@ -24503,7 +24517,7 @@ var init_client = __esm({
 
 // src/shared/build-info.ts
 init_domain();
-var ECHOES_BUILD_INFO = { appVersion: "4.3.2", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
+var ECHOES_BUILD_INFO = { appVersion: "4.3.3", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
 
 // src/extension/summary/summary-coordinator.ts
 init_summary_prompts();
@@ -24513,6 +24527,12 @@ init_client();
 init_settings();
 
 // src/extension/chat-message-index.ts
+init_crypto_compat();
+function hasSwipeTextDrift(raw2) {
+  if (!Array.isArray(raw2.swipes) || raw2.swipes.length === 0) return false;
+  const swipeId = Number(raw2.swipe_id ?? 0);
+  return !Number.isInteger(swipeId) || swipeId < 0 || swipeId >= raw2.swipes.length || String(raw2.swipes[swipeId]) !== String(raw2.mes ?? raw2.message ?? "");
+}
 function indexedChatMessages() {
   const seen = /* @__PURE__ */ new Set();
   return SillyTavern.getContext().chat.flatMap((entry, floor) => {
@@ -24529,11 +24549,20 @@ function indexedChatMessages() {
     } }];
   });
 }
-function resolveCheckpointIndex(messages2, checkpointId) {
+function checkpointMessageFingerprint(message) {
+  return sha256HexSync(JSON.stringify([message.role, message.content]));
+}
+function resolveCheckpointIndex(messages2, checkpointId, checkpointHash) {
   if (!checkpointId) return -1;
   const exact = messages2.findIndex((message) => message.id === checkpointId);
+  const floorDerived = /^\d+$/.test(checkpointId);
+  if (floorDerived && checkpointHash) {
+    if (exact >= 0 && checkpointMessageFingerprint(messages2[exact]) === checkpointHash) return exact;
+    const matches = messages2.flatMap((message, index) => checkpointMessageFingerprint(message) === checkpointHash ? [index] : []);
+    return matches.length === 1 ? matches[0] : null;
+  }
   if (exact >= 0) return exact;
-  if (/^\d+$/.test(checkpointId)) {
+  if (floorDerived) {
     const floor = Number(checkpointId);
     if (messages2.length === 0) return -1;
     let hasNumericId = false;
@@ -31867,6 +31896,7 @@ function entryUndoKey(entry) {
   if (item?.kind === "row") return `row:${item.rowId}`;
   if (item?.kind === "summary_slice") return `slice:${item.summaryId}`;
   if (item?.kind === "summary_batch_overview") return `overview:${item.overview.batch.id}`;
+  if (item?.kind === "summary_stage_overview") return `stage:${item.stage.id}`;
   return void 0;
 }
 function undoFingerprint(entry) {
@@ -31874,7 +31904,7 @@ function undoFingerprint(entry) {
   const copy = structuredClone(entry);
   delete copy.uid;
   const item = copy.extra?.echoes;
-  if (item?.kind === "summary_batch_overview") {
+  if (item?.kind === "summary_batch_overview" || item?.kind === "summary_stage_overview") {
     if (copy.position) copy.position.order = 0;
     delete copy.enabled;
   }
@@ -31904,7 +31934,7 @@ async function recordMemoryUndo(worldbookName, kind, label, before, after, visib
   const catalogBefore = before.find((entry) => entry.extra?.echoes?.kind === catalogKind)?.extra.echoes.catalog;
   const catalogAfter = after.find((entry) => entry.extra?.echoes?.kind === catalogKind)?.extra.echoes.catalog;
   if (!catalogBefore || !catalogAfter) throw new Error("\u64A4\u9500\u5FEB\u7167\u7F3A\u5C11\u6240\u5C5E\u8BB0\u5FC6\u76EE\u5F55\u3002");
-  const matches = (entry) => kind === "structured" ? entry.extra?.echoes?.kind === "row" : ["summary_slice", "summary_batch_overview"].includes(entry.extra?.echoes?.kind);
+  const matches = (entry) => kind === "structured" ? entry.extra?.echoes?.kind === "row" : ["summary_slice", "summary_batch_overview", "summary_stage_overview"].includes(entry.extra?.echoes?.kind);
   const old = new Map(before.filter(matches).map((entry) => [entryUndoKey(entry), entry]));
   const next = new Map(after.filter(matches).map((entry) => [entryUndoKey(entry), entry]));
   const changes = [.../* @__PURE__ */ new Set([...old.keys(), ...next.keys()])].filter((key2) => undoFingerprint(old.get(key2)) !== undoFingerprint(next.get(key2))).map((key2) => ({ key: key2, before: old.get(key2), after: next.get(key2) }));
@@ -32009,6 +32039,9 @@ function applyMemoryUndo(record3, entries) {
     } else if (!record3.restoring && item.kind === "summary_batch_overview") {
       item.overview.revision = Math.max(item.overview.revision, actual?.extra?.echoes?.overview?.revision ?? 0) + 1;
       item.overview.updatedAt = now;
+    } else if (!record3.restoring && item.kind === "summary_stage_overview") {
+      item.stage.revision = Math.max(item.stage.revision, actual?.extra?.echoes?.stage?.revision ?? 0) + 1;
+      item.stage.updatedAt = now;
     }
     if (index >= 0) next[index] = restored;
     else next.push(restored);
@@ -32714,10 +32747,17 @@ var SummaryWorldbookStore = class {
       if (!currentBatch) throw new Error("\u627E\u4E0D\u5230\u8BE5\u603B\u7ED3\u6279\u6B21\u3002");
       const idSet = new Set(currentBatch.messageIds);
       const matched = messages2.filter((message) => idSet.has(message.id));
-      const nextSourceHash = matched.length > 0 ? await sourceMessagesHash(matched) : currentBatch.sourceHash;
-      const nextMessageIds = matched.length > 0 ? matched.map((message) => message.id) : currentBatch.messageIds;
-      const nextStartId = nextMessageIds[0] ?? currentBatch.startMessageId;
-      const nextEndId = nextMessageIds.at(-1) ?? currentBatch.endMessageId;
+      if (!matched.length) throw new Error("\u8BE5\u6279\u6B21\u7684\u539F\u6D88\u606F\u5DF2\u5168\u90E8\u4E0D\u5B58\u5728\uFF0C\u65E0\u6CD5\u786E\u8BA4\u6765\u6E90\u3002");
+      const nextMessageIds = matched.map((message) => message.id);
+      const nextStartId = nextMessageIds[0];
+      const nextEndId = nextMessageIds.at(-1);
+      if (createBatchOrder(messages2).confirmedStart({
+        ...currentBatch,
+        messageIds: nextMessageIds,
+        startMessageId: nextStartId,
+        endMessageId: nextEndId
+      }) === null) throw new Error("\u8BE5\u6279\u6B21\u5269\u4F59\u7684\u539F\u6D88\u606F\u4E0D\u8FDE\u7EED\uFF0C\u65E0\u6CD5\u786E\u8BA4\u6765\u6E90\u3002");
+      const nextSourceHash = await sourceMessagesHash(matched);
       await helper().updateWorldbookWith(worldbookName, (entries) => {
         const state = readState(worldbookName, entries);
         if (!state || state.catalog.namespaceId !== expected.catalog.namespaceId || state.catalog.chatId !== SillyTavern.getContext().chatId || helper().getChatWorldbookName("current") !== worldbookName) throw new Error("\u603B\u7ED3\u76EE\u5F55\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002");
@@ -32876,11 +32916,11 @@ var SummaryWorldbookStore = class {
           pendingRetrievalDeletes: [.../* @__PURE__ */ new Set([...state.catalog.pendingRetrievalDeletes, ...existingIds])],
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
         };
-        const next = pruneBatchOverviews(entries.flatMap((entry) => {
+        const next = orderBatchOverviewEntries(reconcileBatchOverviewEntries(pruneBatchOverviews(entries.flatMap((entry) => {
           const item = metadata(entry);
           if (item?.kind === "summary_slice" && removed.has(item.summaryId)) return [];
           return [item?.kind === "summary_catalog" ? { ...entry, ...catalogEntry(catalog) } : entry];
-        }));
+        }))), chatMessages());
         undoId = await recordMemoryUndo(worldbookName, "summary", `\u5220\u9664 ${existingIds.length} \u4E2A\u603B\u7ED3\u5207\u7247`, entries, next, visibility);
         return next;
       });
@@ -32892,13 +32932,19 @@ var SummaryWorldbookStore = class {
     return this.serialize(worldbookName, async () => {
       const record3 = await requireMemoryUndo(worldbookName, id);
       if (record3.kind !== "summary") throw new Error("\u64A4\u9500\u8BB0\u5F55\u7C7B\u578B\u4E0D\u7B26\u3002");
+      const changedBatches = new Set(record3.changes.flatMap(({ before, after }) => [before, after].flatMap((entry) => {
+        const item = entry?.extra?.echoes;
+        if (item?.kind === "summary_slice") return [item.batch.id];
+        if (item?.kind === "summary_batch_overview") return [item.overview.batch.id];
+        return [];
+      })));
       const written = await helper().updateWorldbookWith(worldbookName, async (entries) => {
         let next = applyMemoryUndo(record3, entries);
         const restored = readState(worldbookName, next);
         const token = JSON.stringify(chatMessages());
         const invalid = /* @__PURE__ */ new Set();
         for (const overview of restored.batchOverviews ?? []) {
-          if (overview.content.trim() && !await batchSourceMatches(overview.batch)) invalid.add(overview.batch.id);
+          if (changedBatches.has(overview.batch.id) && overview.content.trim() && !await batchSourceMatches(overview.batch)) invalid.add(overview.batch.id);
         }
         if (SillyTavern.getContext().chatId !== record3.chatId || helper().getChatWorldbookName("current") !== worldbookName || JSON.stringify(chatMessages()) !== token) {
           throw new Error("\u804A\u5929\u6216\u539F\u6D88\u606F\u5DF2\u53D8\u5316\uFF0C\u672A\u6062\u590D\u6279\u6B21\u603B\u7ED3\u3002");
@@ -33154,14 +33200,14 @@ function marker(candidates) {
   }
   return null;
 }
-function hasSwipeTextDrift(raw2, message) {
+function hasSwipeTextDrift2(raw2, message) {
   if (!raw2 || !Array.isArray(raw2.swipes) || raw2.swipes.length === 0) return false;
   const swipeId = Number(raw2.swipe_id ?? message?.swipe_id ?? 0);
   if (!Number.isInteger(swipeId) || swipeId < 0 || swipeId >= raw2.swipes.length) return true;
   return String(raw2.swipes[swipeId]) !== String(raw2.mes ?? message?.message ?? "");
 }
 function compressionPatch(message, raw2, compression2, hidden) {
-  if (hasSwipeTextDrift(raw2, message)) {
+  if (hasSwipeTextDrift2(raw2, message)) {
     throw new Error(`Message ${message.message_id} text and selected swipe are out of sync; visibility was not updated.`);
   }
   const swipes = Array.isArray(raw2?.swipes) && raw2.swipes.length ? raw2.swipes.map(String) : [String(raw2?.mes ?? message.message ?? "")];
@@ -33258,7 +33304,7 @@ var CompressionCoordinator = class {
       const messageIndexById = new Map(snapshot.messages.map((message, index) => [message.id, index]));
       const updates = [];
       for (const message of snapshot.raw) {
-        if (hasSwipeTextDrift(snapshot.sources[message.message_id]?.entry, message)) {
+        if (hasSwipeTextDrift2(snapshot.sources[message.message_id]?.entry, message)) {
           console.warn(`[Echoes] Skipping compression reconcile for floor ${message.message_id} because message text and selected swipe are out of sync.`);
           continue;
         }
@@ -33329,7 +33375,7 @@ var CompressionCoordinator = class {
       const selectedBatchByMessageId = new Map(uniqueBatches2(state.slices).filter((batch) => batchIds.includes(batch.id)).flatMap((batch) => batch.messageIds.map((id) => [id, batch.id])));
       const updates = [];
       for (const message of snapshot.raw) {
-        if (hasSwipeTextDrift(snapshot.sources[message.message_id]?.entry, message)) {
+        if (hasSwipeTextDrift2(snapshot.sources[message.message_id]?.entry, message)) {
           console.warn(`[Echoes] Skipping recompress for floor ${message.message_id} because message text and selected swipe are out of sync.`);
           continue;
         }
@@ -33362,7 +33408,7 @@ var CompressionCoordinator = class {
       const snapshot = await this.snapshot(state);
       const updates = [];
       for (const message of snapshot.raw) {
-        if (hasSwipeTextDrift(snapshot.sources[message.message_id]?.entry, message)) {
+        if (hasSwipeTextDrift2(snapshot.sources[message.message_id]?.entry, message)) {
           console.warn(`[Echoes] Skipping restore for floor ${message.message_id} because message text and selected swipe are out of sync.`);
           continue;
         }
@@ -33405,7 +33451,7 @@ var CompressionCoordinator = class {
     const messageIndexById = new Map(snapshot.messages.map((message, index) => [message.id, index]));
     const updates = [];
     for (const message of snapshot.raw) {
-      if (hasSwipeTextDrift(snapshot.sources[message.message_id]?.entry, message)) {
+      if (hasSwipeTextDrift2(snapshot.sources[message.message_id]?.entry, message)) {
         console.warn(`[Echoes] Skipping compression reconcile for floor ${message.message_id} because message text and selected swipe are out of sync.`);
         continue;
       }
@@ -33632,7 +33678,7 @@ var CompressionCoordinator = class {
     const safeUpdates = updates.filter(({ floor }) => {
       const message = current.byFloor.get(floor);
       const entry = current.sources[floor]?.entry;
-      if (hasSwipeTextDrift(entry, message)) {
+      if (hasSwipeTextDrift2(entry, message)) {
         console.warn(`[Echoes] Skipping compression write for floor ${floor} because message text and selected swipe are out of sync.`);
         return false;
       }
@@ -35947,6 +35993,7 @@ var SummaryCoordinator = class {
       if (options.automatic && !options.allowResend) return;
       if (options.allowResend) this.resendPermission.set(chatId, {
         mode: options.automatic ? "automatic" : "manual",
+        allowAmbiguousResend: Boolean(options.allowAmbiguousResend),
         onResend: options.onResend
       });
       try {
@@ -36922,7 +36969,7 @@ ${failures.join("\n")}`,
             signal.throwIfAborted();
             const resendPermission = this.resendPermission.get(state.catalog.chatId);
             if (part.submitting && !part.jobId) {
-              if (!resendPermission) {
+              if (!resendPermission?.allowAmbiguousResend) {
                 throw new TaskFailureError("\u4E0A\u6B21\u63D0\u4EA4\u672A\u53D6\u5F97\u4EFB\u52A1\u7F16\u53F7\uFF0C\u7ED3\u679C\u4E0E\u8D39\u7528\u4E0D\u786E\u5B9A\u3002\u8BF7\u5148\u68C0\u67E5\u540E\u53F0\u4EFB\u52A1\uFF1B\u4E0D\u5F97\u76F4\u63A5\u91CD\u53D1\u3002\u53EF\u5BFC\u51FA\u5DF2\u5B8C\u6210\u7ED3\u679C\u540E\u660E\u786E\u653E\u5F03\u6B64\u8349\u7A3F\u3002", "ambiguous");
               }
               part.submitting = false;
@@ -36932,16 +36979,20 @@ ${failures.join("\n")}`,
               const previous = await echoesApi.getJob(part.jobId);
               await recordDraftJob(draft, index, previous);
               if (["failed", "cancelled", "ambiguous"].includes(previous.status)) {
-                const uncertainLegacyDispatch = previous.error?.code === UNCERTAIN_LEGACY_DISPATCH;
-                if (uncertainLegacyDispatch && resendPermission?.mode === "automatic") throw new JobFailedError(previous);
-                if ((!resendPermission || uncertainLegacyDispatch) && previous.status === "ambiguous" && !await confirmAction({
-                  title: `\u91CD\u8BD5\u5B50\u8BF7\u6C42 ${index + 1}\uFF1F`,
-                  cost: true,
-                  confirmLabel: "\u91CD\u8BD5",
-                  message: `\u8FD9\u4E2A\u5B50\u8BF7\u6C42\u7684\u540E\u53F0\u4EFB\u52A1\u72B6\u6001\u4E3A ${previous.status}\u3002
+                if (previous.status === "ambiguous") {
+                  const uncertainLegacyDispatch = previous.error?.code === UNCERTAIN_LEGACY_DISPATCH;
+                  if (resendPermission?.mode === "automatic" && (uncertainLegacyDispatch || !resendPermission.allowAmbiguousResend)) {
+                    throw new JobFailedError(previous);
+                  }
+                  if ((!resendPermission?.allowAmbiguousResend || uncertainLegacyDispatch) && !await confirmAction({
+                    title: `\u91CD\u8BD5\u5B50\u8BF7\u6C42 ${index + 1}\uFF1F`,
+                    cost: true,
+                    confirmLabel: "\u91CD\u8BD5",
+                    message: `\u8FD9\u4E2A\u5B50\u8BF7\u6C42\u7684\u540E\u53F0\u4EFB\u52A1\u72B6\u6001\u4E3A ${previous.status}\u3002
 ${previous.error?.message ?? previous.message}
 \u5DF2\u53D1\u751F\u7684\u8D39\u7528\u4E0D\u4F1A\u64A4\u9500\uFF0C\u91CD\u65B0\u8BF7\u6C42\u4ECD\u8BA1\u5165\u539F\u9884\u7B97\u3002`
-                })) return null;
+                  })) return null;
+                }
                 delete part.jobId;
                 await saveSummaryDraft(draft);
               }
@@ -37467,6 +37518,16 @@ async function readMemoryHistory(worldbookName) {
 // src/extension/worldbook/worldbook-memory.ts
 var CATALOG_ENTRY_NAME = "[Echoes] \u7ED3\u6784\u5316\u957F\u671F\u8BB0\u5FC6\u914D\u7F6E";
 var CATALOG_CONTENT = "Echoes structured-memory metadata. This disabled entry is managed by the plugin.";
+function updateCheckpoint(catalog, messageId) {
+  delete catalog.lastProcessedMessageHash;
+  if (messageId === null) {
+    delete catalog.lastProcessedMessageId;
+    return;
+  }
+  catalog.lastProcessedMessageId = messageId;
+  const message = indexedChatMessages().find((entry) => entry.message.id === messageId)?.message;
+  if (message) catalog.lastProcessedMessageHash = checkpointMessageFingerprint(message);
+}
 function uniqueId3(prefix) {
   return `${prefix}_${randomUuid().replaceAll("-", "")}`;
 }
@@ -38002,9 +38063,7 @@ var WorldbookMemoryStore = class {
     });
   }
   async setCheckpoint(messageId) {
-    await this.mutate((_entries, catalog) => {
-      catalog.lastProcessedMessageId = messageId;
-    });
+    await this.relocateCheckpoint(messageId);
   }
   async setAutomationEnabled(enabled) {
     await this.mutate((_entries, catalog) => {
@@ -38013,8 +38072,7 @@ var WorldbookMemoryStore = class {
   }
   async relocateCheckpoint(messageId) {
     await this.mutate((_entries, catalog) => {
-      if (messageId === null) delete catalog.lastProcessedMessageId;
-      else catalog.lastProcessedMessageId = messageId;
+      updateCheckpoint(catalog, messageId);
     });
   }
   async commitExtractionBatch(options) {
@@ -38028,7 +38086,7 @@ var WorldbookMemoryStore = class {
         if (catalog.chatId !== options.chatId) {
           throw new Error("The locked worldbook no longer belongs to the extraction chat.");
         }
-        if ((catalog.lastProcessedMessageId ?? null) !== options.expectedCheckpoint) {
+        if ((catalog.lastProcessedMessageId ?? null) !== options.expectedCheckpoint || options.expectedCheckpointHash !== void 0 && (catalog.lastProcessedMessageHash ?? null) !== options.expectedCheckpointHash) {
           throw new Error("The structured-memory checkpoint changed while extraction was running.");
         }
         const state = this.stateFromEntries(options.worldbookName, entries);
@@ -38048,7 +38106,7 @@ var WorldbookMemoryStore = class {
           batchId: options.batch.id,
           extractionMode: options.batch.mode
         });
-        if (options.batch.mode !== "cleaning") catalog.lastProcessedMessageId = options.batch.endMessageId;
+        if (options.batch.mode !== "cleaning") updateCheckpoint(catalog, options.batch.endMessageId);
         catalog.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
         updateCatalogEntry(catalogEntryValue, catalog);
         structuredMemoryCatalogSchema.parse(catalog);
@@ -38391,7 +38449,7 @@ async function prepareCleaningExtraction(state, settings, options, expectedSourc
 function checkpointStart(state, messages2) {
   const checkpoint = state.catalog.lastProcessedMessageId;
   if (!checkpoint) return 0;
-  const index = resolveCheckpointIndex(messages2, checkpoint);
+  const index = resolveCheckpointIndex(messages2, checkpoint, state.catalog.lastProcessedMessageHash);
   if (index === null) throw new ExtractionCheckpointMissingError(checkpoint);
   return index + 1;
 }
@@ -38422,7 +38480,8 @@ async function buildSelection(state, mode, messages2) {
   return {
     batch,
     messages: messages2,
-    expectedCheckpoint: state.catalog.lastProcessedMessageId ?? null
+    expectedCheckpoint: state.catalog.lastProcessedMessageId ?? null,
+    expectedCheckpointHash: state.catalog.lastProcessedMessageHash
   };
 }
 async function automaticExtractionBatch(state, limit, messages2 = currentExtractionMessages()) {
@@ -38494,7 +38553,8 @@ async function prepareSelectedExtraction(state, settings, selection, resumeAfter
     lastMessageId: selection.batch.endMessageId,
     promptBlocks,
     runtimePreview,
-    expectedCheckpoint: selection.expectedCheckpoint
+    expectedCheckpoint: selection.expectedCheckpoint,
+    expectedCheckpointHash: selection.expectedCheckpointHash
   };
 }
 async function prepareExtraction(state, settings, mode = "manual", resumeAfterEndpointId) {
@@ -38619,15 +38679,17 @@ async function evaluateExtractionOperations(rawOperations, options) {
   });
   const deletedRowIds = new Set(options.mode === "cleaning" ? proposed.flatMap(({ operation }, index) => {
     if (operation?.action !== "delete" || !types2.has(operation.typeId)) return [];
-    const allowedPool = options.manualIndexes?.has(index) ? options.rows : options.selectedRows;
+    const opIndex = options.operationIndexes?.[index] ?? index;
+    const allowedPool = options.manualIndexes?.has(opIndex) ? options.rows : options.selectedRows;
     return allowedPool.some((row) => row.id === operation.rowId && row.typeId === operation.typeId) ? [operation.rowId] : [];
   }) : []);
   for (const [index, { candidate, operation, reason: parseReason }] of proposed.entries()) {
+    const opIndex = options.operationIndexes?.[index] ?? index;
     options.signal?.throwIfAborted();
     if (!operation) {
       const reason = parseReason ?? "Invalid extraction operation.";
-      rejectedOperations.push({ operation: candidate, reason });
-      reviewItems.push({ index, state: "rejected", operation: candidate, reason });
+      rejectedOperations.push({ index: opIndex, operation: candidate, reason });
+      reviewItems.push({ index: opIndex, state: "rejected", operation: candidate, reason });
       options.onProgress?.(index + 1, rawOperations.length);
       continue;
     }
@@ -38638,7 +38700,7 @@ async function evaluateExtractionOperations(rawOperations, options) {
       for (const row of changedRows) indexedRows.set(row.id, row);
     }
     options.signal?.throwIfAborted();
-    const manual = options.manualIndexes?.has(index) === true;
+    const manual = options.manualIndexes?.has(opIndex) === true;
     try {
       let effective = operation;
       const targetType = types2.get(effective.typeId);
@@ -38726,11 +38788,11 @@ async function evaluateExtractionOperations(rawOperations, options) {
       }
       validateOperation(effective, types2, simulatedRows, options.messageIds, options.rows, nextPendingId, identityRows);
       operations.push(effective);
-      reviewItems.push({ index, state: "valid", operation: effective });
+      reviewItems.push({ index: opIndex, state: "valid", operation: effective });
     } catch (error62) {
       const reason = error62 instanceof Error ? error62.message : String(error62);
-      rejectedOperations.push({ operation, reason });
-      reviewItems.push({ index, state: "rejected", operation, reason });
+      rejectedOperations.push({ index: opIndex, operation, reason });
+      reviewItems.push({ index: opIndex, state: "rejected", operation, reason });
     }
     options.onProgress?.(index + 1, rawOperations.length);
   }
@@ -38767,10 +38829,14 @@ async function waitForJob2(initial, onUpdate, signal) {
 }
 function currentBatchMessages(prepared2) {
   if (SillyTavern.getContext().chatId !== prepared2.request.chatId) return null;
-  const byId = new Map(currentExtractionMessages().map((message) => [message.id, message]));
-  const messages2 = prepared2.batch.messageIds.map((id) => byId.get(id));
-  if (messages2.some((message) => !message)) return [];
-  return messages2;
+  const messages2 = currentExtractionMessages();
+  const end = messages2.findIndex((message) => message.id === prepared2.batch.endMessageId);
+  if (prepared2.batch.mode === "cleaning") {
+    const start = messages2.findIndex((message) => message.id === prepared2.batch.messageIds[0]);
+    return start < 0 || end < start ? [] : messages2.slice(start, end + 1);
+  }
+  const checkpoint = resolveCheckpointIndex(messages2, prepared2.expectedCheckpoint, prepared2.expectedCheckpointHash);
+  return checkpoint === null || end <= checkpoint ? [] : messages2.slice(checkpoint + 1, end + 1);
 }
 var ExtractionCoordinator = class {
   store = new WorldbookMemoryStore();
@@ -38940,7 +39006,7 @@ var ExtractionCoordinator = class {
     const chatId = SillyTavern.getContext().chatId;
     const review = chatId ? this.reviews.get(chatId) : void 0;
     if (!chatId || !review) throw new Error("\u5F53\u524D\u804A\u5929\u6CA1\u6709\u5F85\u5BA1\u6838\u7684\u7ED3\u6784\u5316\u8BB0\u5FC6\u6279\u6B21\u3002");
-    if (!Number.isInteger(index) || index < 0 || index >= review.result.reviewItems.length) {
+    if (!review.result.reviewItems.some((item) => item.index === index)) {
       throw new Error("\u5F85\u4FEE\u6539\u7684\u64CD\u4F5C\u5E8F\u53F7\u4E0D\u5B58\u5728\u3002");
     }
     let parsedJson;
@@ -38965,7 +39031,7 @@ var ExtractionCoordinator = class {
       throw new Error("\u5F85\u5BA1\u6838\u671F\u95F4\u7ED3\u6784\u5316\u8BB0\u5FC6\u8868\u6216\u6761\u76EE\u5DF2\u88AB\u4FEE\u6539\uFF0C\u5F53\u524D\u6279\u6B21\u5DF2\u65E0\u6CD5\u76F4\u63A5\u63D0\u4EA4\uFF1B\u8BF7\u91CD\u65B0\u8BF7\u6C42\u63D0\u53D6\u3002");
     }
     const request = review.prepared.request;
-    const rawOperations = review.result.reviewItems.map((item, idx) => idx === index ? parsedJson : structuredClone(item.operation));
+    const rawOperations = review.result.reviewItems.map((item) => item.index === index ? parsedJson : structuredClone(item.operation));
     const manualIndexes = /* @__PURE__ */ new Set([...review.manualIndexes ?? [], index]);
     const aliasIndex = await runBusinessTask({
       task: "aliases",
@@ -38986,12 +39052,13 @@ var ExtractionCoordinator = class {
         task: "aliases",
         args: [changedRows, request.types, request.businessRegex ?? {}]
       }),
+      operationIndexes: review.result.reviewItems.map((item) => item.index),
       manualIndexes
     });
     if (this.reviews.get(chatId) !== review) {
       throw new Error("\u5F85\u5BA1\u6838\u6279\u6B21\u5DF2\u66F4\u65B0\u6216\u7ED3\u675F\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u7F16\u8F91\u3002");
     }
-    const updatedItem = evaluated.reviewItems[index];
+    const updatedItem = evaluated.reviewItems.find((item) => item.index === index);
     if (!updatedItem || updatedItem.state !== "valid") {
       throw new Error(updatedItem?.reason ?? "\u4FEE\u6539\u540E\u7684\u64CD\u4F5C\u672A\u901A\u8FC7\u6821\u9A8C\u3002");
     }
@@ -39042,6 +39109,7 @@ var ExtractionCoordinator = class {
       chatId,
       batch: review.prepared.batch,
       expectedCheckpoint: review.prepared.expectedCheckpoint,
+      expectedCheckpointHash: review.prepared.expectedCheckpointHash ?? null,
       operations,
       jobId: review.jobId,
       beforeCommit: async () => {
@@ -39355,6 +39423,7 @@ var ExtractionCoordinator = class {
         chatId: prepared2.request.chatId,
         batch: prepared2.batch,
         expectedCheckpoint: prepared2.expectedCheckpoint,
+        expectedCheckpointHash: prepared2.expectedCheckpointHash ?? null,
         operations: result.operations,
         jobId: job.id,
         signal,
@@ -39393,7 +39462,7 @@ var ExtractionCoordinator = class {
     if (messages2 === null) {
       throw new Error("\u5F53\u524D\u5DF2\u5207\u6362\u5230\u5176\u4ED6\u804A\u5929\uFF0C\u65E0\u6CD5\u6838\u9A8C\u539F\u6279\u6B21\u6D88\u606F\uFF1B\u672A\u63D0\u4EA4\u7ED3\u6784\u5316\u8BB0\u5FC6\u7ED3\u679C\u3002");
     }
-    if (messages2.length !== prepared2.batch.messageIds.length || await structuredExtractionMessageHash(messages2) !== prepared2.batch.sourceHash) {
+    if (messages2.length !== prepared2.batch.messageIds.length || messages2.some((message, index) => message.id !== prepared2.batch.messageIds[index]) || await structuredExtractionMessageHash(messages2) !== prepared2.batch.sourceHash) {
       throw new Error("\u672A\u63D0\u4EA4\u6279\u6B21\u7684\u804A\u5929\u6D88\u606F\u5728\u4EFB\u52A1\u671F\u95F4\u53D1\u751F\u53D8\u5316\uFF0C\u7ED3\u679C\u5DF2\u4E22\u5F03\u3002");
     }
   }
@@ -39656,6 +39725,7 @@ var RecallWorldbookStore = class {
 };
 
 // src/extension/status/status-coordinator.ts
+init_crypto_compat();
 init_schemas3();
 
 // src/shared/status-core.ts
@@ -40308,7 +40378,7 @@ var StatusSnapshotStore = class {
         const variables = rawSwipeVariables(message, swipeId);
         const snapshot = parseSnapshot(variables?.echoes_status, namespaceId);
         if (!snapshot) continue;
-        records2.set(snapshot.snapshotId, {
+        records2.set(`${messageIndex}:${swipeId}`, {
           messageIndex,
           messageId,
           swipeId,
@@ -40606,12 +40676,13 @@ function planStatusInjection(catalog, state) {
     tokens,
     limit,
     blocked: false,
+    overLimit,
     warning: overLimit || tokens > (limit > 0 ? limit * 0.8 : STATUS_SIZE_WARNING_TOKENS)
   };
 }
 function renderStatusInjection(catalog, state, template2 = catalog.profile.injection.template) {
   const yaml = renderStatusYaml(state);
-  const status = template2.includes("{{status}}") ? template2.replaceAll("{{status}}", yaml) : `${template2}
+  const status = template2.includes("{{status}}") ? template2.replaceAll("{{status}}", () => yaml) : `${template2}
 
 ${yaml}`;
   const variables = renderStatusVariables(catalog.customVariables);
@@ -40761,10 +40832,6 @@ function decideAmbiguous(decision, origin) {
     confirmLabel: "\u5207\u6362\u5230\u4E0B\u4E00\u7AEF\u70B9",
     cancelLabel: "\u4FDD\u7559\u65E7\u72B6\u6001"
   });
-}
-function snapshotId(namespaceId, messageIndex, swipeId) {
-  const namespace = namespaceId.replace(/^status_namespace_/, "").slice(0, 36);
-  return `status_${namespace}_${messageIndex}_${swipeId}`;
 }
 function lastAssistantIndex() {
   const chat = SillyTavern.getContext().chat;
@@ -40960,7 +41027,7 @@ var StatusCoordinator = class {
     const snapshot = {
       formatVersion: 1,
       namespaceId: state.catalog.namespaceId,
-      snapshotId: snapshotId(state.catalog.namespaceId, targetIndex, targetSwipeId),
+      snapshotId: existing?.snapshotId ?? `status_${randomUuid()}`,
       targetMessageId,
       targetSwipeId,
       ...previous ? { parentSnapshotId: previous.snapshotId } : {},
@@ -41576,7 +41643,7 @@ ${renderStatusYaml(before)}
     const snapshot = {
       formatVersion: 1,
       namespaceId: state.catalog.namespaceId,
-      snapshotId: snapshotId(state.catalog.namespaceId, targetIndex, targetSwipeId),
+      snapshotId: existing?.snapshotId ?? `status_${randomUuid()}`,
       targetMessageId,
       targetSwipeId,
       ...previous ? { parentSnapshotId: previous.snapshotId } : {},
@@ -41780,19 +41847,20 @@ function recallSourceFingerprint(state) {
     { ...batch, state: batch.state === "stale", updatedAt: void 0 }
   ])]);
 }
+var isHiddenMessage = (entry) => entry?.is_system === true || entry?.is_hidden === true;
 function visibleRecallMessageIds(chat) {
   const original = SillyTavern.getContext().chat;
   const visible = /* @__PURE__ */ new Set();
   const byId = /* @__PURE__ */ new Map();
-  const byIdentity = new Set(chat.filter((entry) => !entry.is_hidden));
+  const byIdentity = new Set(chat.filter((entry) => !isHiddenMessage(entry)));
   for (const entry of chat) {
     const rawId = entry.message_id ?? entry.id;
-    if (rawId === void 0 || entry.is_hidden) continue;
+    if (rawId === void 0 || isHiddenMessage(entry)) continue;
     const id = String(rawId);
     byId.set(id, [...byId.get(id) ?? [], entry]);
   }
-  for (const { floor, message } of indexedChatMessages()) {
-    if (original[floor]?.is_hidden) continue;
+  for (const { floor, hidden, message } of indexedChatMessages()) {
+    if (hidden || isHiddenMessage(original[floor])) continue;
     const matching = [.../* @__PURE__ */ new Set([
       ...byId.get(message.id) ?? [],
       ...byIdentity.has(original[floor]) ? [original[floor]] : []
@@ -41910,10 +41978,9 @@ ${renderSummaryBody(slice)}`).join("\n\n")}`;
   }).join("\n\n");
 }
 function renderInjectionTemplate(template2, recentSummaries, memories) {
-  let rendered = template2;
-  const hasRecentPlaceholder = rendered.includes("{{recent_summaries}}");
-  const hasMemoriesPlaceholder = rendered.includes("{{memories}}");
-  rendered = rendered.replaceAll("{{recent_summaries}}", recentSummaries).replaceAll("{{memories}}", memories);
+  const hasRecentPlaceholder = template2.includes("{{recent_summaries}}");
+  const hasMemoriesPlaceholder = template2.includes("{{memories}}");
+  let rendered = template2.replace(/\{\{(recent_summaries|memories)\}\}/g, (_match, token) => token === "recent_summaries" ? recentSummaries : memories);
   if (recentSummaries && !hasRecentPlaceholder) {
     rendered = `\u8FD1\u671F\u5267\u60C5\u603B\u7ED3\uFF1A
 ${recentSummaries}
@@ -41925,18 +41992,37 @@ ${rendered}`;
 ${memories}`;
   return rendered.trim();
 }
-function sleep4(durationMs) {
-  return new Promise((resolve) => setTimeout(resolve, durationMs));
+function sleep4(durationMs, signal) {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    };
+    const onAbort = () => {
+      clearTimeout(timer);
+      finish();
+    };
+    const timer = setTimeout(finish, durationMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
-async function waitForJob4(initial, maxWaitMs) {
+async function waitForJob4(initial, deadlineMs, signal) {
   let job = initial;
-  const deadline = Date.now() + maxWaitMs;
-  while (!TERMINAL_STATES4.has(job.status) && Date.now() < deadline) {
-    await sleep4(400);
-    job = await echoesApi.getJob(job.id);
+  while (!TERMINAL_STATES4.has(job.status) && !signal.aborted && Date.now() < deadlineMs) {
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) break;
+    await sleep4(Math.min(400, remaining), signal);
+    if (signal.aborted || Date.now() >= deadlineMs) break;
+    try {
+      job = await echoesApi.getJob(job.id, signal);
+    } catch (error62) {
+      if (signal.aborted) break;
+      throw error62;
+    }
   }
   if (!TERMINAL_STATES4.has(job.status)) {
-    await echoesApi.cancelJob(job.id).catch(() => void 0);
+    void echoesApi.cancelJob(job.id).catch(() => void 0);
     return null;
   }
   if (job.status !== "succeeded" || !job.result) {
@@ -41976,7 +42062,7 @@ var RecallCoordinator = class {
   activeJobId = null;
   previewSequence = 0;
   previewJobId = null;
-  lastTrace = null;
+  lastTraces = /* @__PURE__ */ new Map();
   traces = [];
   /** Chats already warned this session that always-on content exceeds the budget. */
   alwaysOnWarned = /* @__PURE__ */ new Set();
@@ -41992,14 +42078,23 @@ var RecallCoordinator = class {
     });
   }
   get trace() {
-    return this.lastTrace ? structuredClone(this.lastTrace) : null;
+    const chatId = SillyTavern.getContext().chatId;
+    const trace = chatId ? this.lastTraces.get(chatId) : void 0;
+    return trace ? structuredClone(trace) : null;
   }
   history() {
     return structuredClone(this.traces.filter((trace) => trace.chatId === SillyTavern.getContext().chatId));
   }
-  clearHistory() {
-    this.traces.length = 0;
-    this.lastTrace = null;
+  clearHistory(chatId = SillyTavern.getContext().chatId) {
+    if (!chatId) {
+      this.traces.length = 0;
+      this.lastTraces.clear();
+      return;
+    }
+    for (let index = this.traces.length - 1; index >= 0; index -= 1) {
+      if (this.traces[index].chatId === chatId) this.traces.splice(index, 1);
+    }
+    this.lastTraces.delete(chatId);
   }
   async sourceOverview() {
     const current = await this.summaryStore.load();
@@ -42400,7 +42495,7 @@ var RecallCoordinator = class {
       trackedJobId = null;
     };
     let job;
-    let completed;
+    let completed = null;
     let queryRequest;
     try {
       queryRequest = {
@@ -42430,13 +42525,33 @@ var RecallCoordinator = class {
         ...vectorEnabled && group ? { embeddingGroup: group } : {},
         ...recall.rerankEnabled && rerankSet ? { rerankSet } : {}
       };
-      job = await echoesApi.queryRetrieval(queryRequest);
-      if (isSuperseded()) {
-        await echoesApi.cancelJob(job.id).catch(() => void 0);
-        throw new RecallRunSupersededError();
+      const maxWaitMs = Math.max(1, recall.injection.maxWaitMs);
+      const deadlineMs = Date.now() + maxWaitMs;
+      const deadlineController = new AbortController();
+      const deadlineTimer = globalThis.setTimeout(() => {
+        deadlineController.abort(new DOMException("Retrieval timed out.", "TimeoutError"));
+      }, maxWaitMs);
+      try {
+        try {
+          job = await echoesApi.queryRetrieval(queryRequest, { signal: deadlineController.signal });
+        } catch (error62) {
+          if (deadlineController.signal.aborted) {
+            completed = null;
+          } else {
+            throw error62;
+          }
+        }
+        if (job) {
+          if (isSuperseded()) {
+            await echoesApi.cancelJob(job.id).catch(() => void 0);
+            throw new RecallRunSupersededError();
+          }
+          trackJob(job.id);
+          completed = await waitForJob4(job, deadlineMs, deadlineController.signal);
+        }
+      } finally {
+        globalThis.clearTimeout(deadlineTimer);
       }
-      trackJob(job.id);
-      completed = await waitForJob4(job, recall.injection.maxWaitMs);
     } catch (error62) {
       clearTrackedJob();
       if (error62 instanceof RecallRunSupersededError || isSuperseded()) throw new RecallRunSupersededError();
@@ -42848,7 +42963,7 @@ ${renderSummaryBody(slice)}`).join("\n\n");
       droppedSourceIds: options.droppedSourceIds ?? [],
       ...!locked ? { message: "Chat changed before retrieval completed; result was discarded." } : options.message ? { message: options.message } : {}
     };
-    if (options.generationType !== "preview") this.lastTrace = trace;
+    if (options.generationType !== "preview") this.lastTraces.set(trace.chatId, trace);
     if (locked) {
       this.traces.unshift(trace);
       this.traces.splice(10);
@@ -43527,6 +43642,7 @@ var TaskTray = class {
         chatId: discussion.chatId,
         message: discussion.message || "\u6B63\u5728\u8FDB\u884C\u5267\u60C5\u8BA8\u8BBA",
         startedAt: discussion.startedAt,
+        canStopCrossChat: true,
         stop: () => discussionCoordinator.stop()
       });
     }
@@ -43557,6 +43673,7 @@ var TaskTray = class {
         label: "\u72B6\u6001\u8BB0\u5FC6\u66F4\u65B0\uFF08\u540E\u53F0\uFF09",
         chatId,
         message: activity.message || "\u6B63\u5728\u66F4\u65B0\u72B6\u6001\u8BB0\u5FC6",
+        canStopCrossChat: true,
         stop: () => statusCoordinator.stop(chatId)
       });
     }
@@ -43571,15 +43688,18 @@ var TaskTray = class {
   draw() {
     const chatId = SillyTavern.getContext().chatId ?? "";
     const background = this.activeBackgroundTasks();
+    const statusRunningChatIds = statusCoordinator.runningChatIds();
     const stops = [
       discussionCoordinator.running ? button("\u505C\u6B62\u5267\u60C5\u8BA8\u8BBA", () => discussionCoordinator.stop(), { variant: "danger", small: true, icon: "stop" }) : null,
       this.summary.isRunning() ? button("\u505C\u6B62\u603B\u7ED3", () => this.summary.stop(), { variant: "danger", small: true, icon: "stop" }) : null,
       extractionCoordinator.isRunning() ? button("\u505C\u6B62\u63D0\u53D6", () => extractionCoordinator.stopCurrent(), { variant: "danger", small: true, icon: "stop" }) : null,
-      statusCoordinator.activity.running ? button("\u505C\u6B62\u72B6\u6001\u66F4\u65B0", () => statusCoordinator.stop(), { variant: "danger", small: true, icon: "stop" }) : null
+      statusRunningChatIds.length ? button("\u505C\u6B62\u72B6\u6001\u66F4\u65B0", async () => {
+        await Promise.all(statusRunningChatIds.map((id) => statusCoordinator.stop(id)));
+      }, { variant: "danger", small: true, icon: "stop" }) : null
     ];
     const backgroundItems = background.map((task) => {
       const stop = task.stop ? iconButton("\u505C\u6B62\u4EFB\u52A1", "stop", async () => {
-        if (task.chatId && task.chatId !== chatId && task.label !== "\u5267\u60C5\u8BA8\u8BBA" && task.label !== "\u72B6\u6001\u8BB0\u5FC6\u66F4\u65B0\uFF08\u540E\u53F0\uFF09") {
+        if (task.chatId && task.chatId !== chatId && !task.canStopCrossChat) {
           throw new Error("\u8BF7\u5148\u5207\u56DE\u6B64\u4EFB\u52A1\u6240\u5C5E\u7684\u804A\u5929\uFF0C\u6216\u5728\u670D\u52A1\u7AEF\u4EFB\u52A1\u65E5\u5FD7\u4E2D\u53D6\u6D88\u3002");
         }
         await task.stop?.();
@@ -47948,10 +48068,10 @@ async function statusCurrentPage(ctx) {
         ...state.catalog.profile,
         injection: { ...state.catalog.profile.injection, maxTokens: state.catalog.profile.injection.maxTokens || RECOMMENDED_STATUS_MAX_TOKENS }
       } }, value);
-      if (tokens.blocked && !await confirmAction({
+      if (tokens.overLimit && !await confirmAction({
         title: "\u5F53\u524D\u72B6\u6001\u8D85\u8FC7\u63A8\u8350\u4E0A\u9650",
         confirmLabel: "\u4ECD\u7136\u5E94\u7528",
-        message: `\u5F53\u524D\u72B6\u6001\u7EA6 ${tokens.tokens} Token\uFF0C\u5E94\u7528\u540E\u751F\u6210\u65F6\u5C06\u4E0D\u518D\u6CE8\u5165\u72B6\u6001\uFF0C\u76F4\u5230\u6574\u7406\u5230 ${tokens.limit} Token \u4EE5\u5185\u3002\u5EFA\u8BAE\u5148\u201C\u672C\u5730\u6E05\u7406\u201D\u6216\u201C\u6574\u7406\u72B6\u6001\u201D\u3002`
+        message: `\u5F53\u524D\u72B6\u6001\u7EA6 ${tokens.tokens} Token\uFF0C\u8D85\u8FC7\u5EFA\u8BAE\u4E0A\u9650 ${tokens.limit} Token\u3002\u5E94\u7528\u540E\u4ECD\u4F1A\u6B63\u5E38\u6CE8\u5165\u5E76\u663E\u793A\u504F\u5927\u63D0\u9192\uFF0C\u5EFA\u8BAE\u5148\u201C\u672C\u5730\u6E05\u7406\u201D\u6216\u201C\u6574\u7406\u72B6\u6001\u201D\u3002`
       })) return;
       await statusCoordinator.applyRecommendedSettings(await statusCoordinator.load());
       toast("\u5DF2\u5E94\u7528\u63A8\u8350\u8BBE\u7F6E\u3002", "success");
@@ -47998,9 +48118,9 @@ async function statusCurrentPage(ctx) {
       actions: [localCleanupBtn, tidyBtn]
     },
     stats([["\u6CE8\u5165\u4F30\u7B97", `${plan.tokens} Token`], ["\u6CE8\u5165\u4E0A\u9650", plan.limit ? `${plan.limit} Token` : "\u4E0D\u9650"]]),
-    plan.blocked ? callout(
-      "danger",
-      "\u72B6\u6001\u8D85\u8FC7\u6CE8\u5165\u4E0A\u9650\uFF0C\u751F\u6210\u65F6\u4E0D\u4F1A\u6CE8\u5165\u3002\u8BF7\u6574\u7406\u72B6\u6001\uFF0C\u6216\u8C03\u9AD8\u4E0A\u9650\u3002",
+    plan.overLimit ? callout(
+      "warning",
+      `\u72B6\u6001\u7EA6 ${plan.tokens} Token\uFF0C\u8D85\u8FC7\u5EFA\u8BAE\u4E0A\u9650 ${plan.limit} Token\uFF08\u4ECD\u4F1A\u6B63\u5E38\u6CE8\u5165\uFF0C\u4E0D\u4F1A\u622A\u77ED\uFF09\u3002\u5EFA\u8BAE\u6574\u7406\u72B6\u6001\u6216\u8C03\u9AD8\u4E0A\u9650\u3002`,
       button("\u8C03\u6574\u4E0A\u9650", () => ctx.navigate("recall/injection"), { variant: "ghost", small: true, icon: "arrow-right" })
     ) : plan.warning ? callout("warning", "\u72B6\u6001\u504F\u5927\uFF0C\u5EFA\u8BAE\u6574\u7406\u3002") : null,
     recommended,
@@ -48218,6 +48338,7 @@ function displayValue2(value) {
 
 // src/extension/ui/pages/status/snapshots.ts
 var ORIGIN = { auto: "\u81EA\u52A8", manual: "\u624B\u52A8", restored: "\u6062\u590D" };
+var recordKey2 = (record3) => `${record3.messageIndex}:${record3.swipeId}`;
 async function statusSnapshotsPage(ctx) {
   const state = await statusCoordinator.load();
   const history = statusCoordinator.history(state);
@@ -48228,7 +48349,7 @@ async function statusSnapshotsPage(ctx) {
   const host = h("div", "ec-stack");
   const open3 = (record3) => {
     const changes = fieldDifferences(record3.snapshot.state, baseline);
-    return pane.open(record3.snapshot.snapshotId, `\u7B2C ${record3.messageIndex} \u697C \xB7 \u5206\u652F ${record3.swipeId}`, [
+    return pane.open(recordKey2(record3), `\u7B2C ${record3.messageIndex} \u697C \xB7 \u5206\u652F ${record3.swipeId}`, [
       h(
         "div",
         "ec-row",
@@ -48255,8 +48376,8 @@ async function statusSnapshotsPage(ctx) {
   const draw = () => {
     const page = paginate(history, ui);
     host.replaceChildren(list(page.items.map((record3) => ({
-      key: record3.snapshot.snapshotId,
-      selected: pane.current() === record3.snapshot.snapshotId,
+      key: recordKey2(record3),
+      selected: pane.current() === recordKey2(record3),
       title: `\u7B2C ${record3.messageIndex} \u697C \xB7 \u5206\u652F ${record3.swipeId}`,
       meta: formatTime(record3.snapshot.updatedAt),
       trailing: h("span", "ec-row", record3.selected ? badge("\u5F53\u524D\u5206\u652F", "accent") : null, badge(ORIGIN[record3.snapshot.origin])),
@@ -48871,7 +48992,7 @@ async function recallInjectionPage(ctx) {
       max: 1e6,
       value: status.catalog.profile.injection.maxTokens ?? 0,
       required: true,
-      hint: "0 \u8868\u793A\u4E0D\u9650\u3002\u8D85\u8FC7\u65F6\u672C\u6B21\u4E0D\u6CE8\u5165\u72B6\u6001\u5E76\u63D0\u793A\uFF0C\u4E0D\u4F1A\u622A\u77ED\u72B6\u6001"
+      hint: "0 \u8868\u793A\u4E0D\u9650\u3002\u8D85\u8FC7\u65F6\u4ECD\u4F1A\u6B63\u5E38\u6CE8\u5165\u5E76\u63D0\u9192\u6574\u7406\uFF0C\u4E0D\u4F1A\u622A\u77ED\u6216\u4E22\u5F03\u72B6\u6001"
     }
   ]);
   return stack2(
@@ -49213,6 +49334,9 @@ function loadLibrary() {
       throw new Error("\u9152\u9986\u6CA1\u6709\u63D0\u4F9B Markdown \u6E32\u67D3\u5DE5\u5177\u3002");
     }
     return value;
+  }).catch((error62) => {
+    library = void 0;
+    throw error62;
   });
 }
 async function renderMarkdown(target, source) {
@@ -49859,7 +49983,8 @@ async function editEndpoint(kind, group, current, job, done) {
       label: "\u51ED\u636E",
       type: "select",
       value: current?.credentialId ?? "",
-      options: [["", "\u4E0D\u4F7F\u7528\u51ED\u636E"], ...credentials.map((item) => [item.id, item.name])]
+      options: [["", "\u4E0D\u4F7F\u7528\u51ED\u636E"], ...credentials.map((item) => [item.id, item.name])],
+      hint: current?.apiKey && !current.credentialId ? "\u6B64\u7AEF\u70B9\u4ECD\u4FDD\u7559\u65E7\u7248\u5185\u8054\u5BC6\u94A5\uFF1B\u7559\u7A7A\u4F1A\u7EE7\u7EED\u6CBF\u7528\u65E7\u5BC6\u94A5\uFF0C\u9009\u62E9\u51ED\u636E\u540E\u6539\u4E3A\u670D\u52A1\u7AEF\u51ED\u636E" : void 0
     },
     {
       key: "model",
@@ -49917,11 +50042,13 @@ async function editEndpoint(kind, group, current, job, done) {
     const { credentialId, ...rest } = values;
     const fresh = groupsOf(getSettings(), kind).find((item) => item.id === group.id);
     if (!fresh) throw new Error("\u7AEF\u70B9\u7EC4\u5DF2\u88AB\u5220\u9664\u3002");
+    const legacyApiKey = !credentialId && current?.apiKey ? current.apiKey : void 0;
     const endpoint = {
       ...rest,
       id: current?.id ?? uid("endpoint"),
       order: current?.order ?? fresh.endpoints.length,
-      ...credentialId ? { credentialId } : {}
+      ...credentialId ? { credentialId } : {},
+      ...legacyApiKey ? { apiKey: legacyApiKey } : {}
     };
     writeGroup(kind, { ...fresh, endpoints: current ? fresh.endpoints.map((item) => item.id === current.id ? endpoint : item) : [...fresh.endpoints, endpoint] });
     await done();
@@ -50172,6 +50299,7 @@ function consoleCard(ctx) {
   const ui = ctx.memo("system-console", () => ({ query: "", level: "all", paused: false }));
   const host = h("div", "ec-stack");
   let snapshot = consoleRecords();
+  let frame;
   const draw = () => keepSearchFocus(host, () => {
     if (!ui.paused) snapshot = consoleRecords();
     const items = snapshot.filter((record3) => (ui.level === "all" || ui.level === record3.level) && record3.text.toLocaleLowerCase().includes(ui.query.toLocaleLowerCase())).reverse();
@@ -50204,7 +50332,11 @@ function consoleCard(ctx) {
             ui.paused = !ui.paused;
             draw();
           }, { variant: "ghost", small: true, icon: ui.paused ? "play" : "pause" }),
-          button("\u6E05\u7A7A", () => clearConsoleRecords(), { variant: "ghost", small: true, icon: "trash" }),
+          button("\u6E05\u7A7A", () => {
+            clearConsoleRecords();
+            snapshot = [];
+            draw();
+          }, { variant: "ghost", small: true, icon: "trash" }),
           button("\u5BFC\u51FA", () => download("echoes-console.json", JSON.stringify(snapshot, null, 2)), { variant: "ghost", small: true, icon: "download" })
         )
       ),
@@ -50215,8 +50347,18 @@ function consoleCard(ctx) {
       ], items, { empty: "\u672C\u6B21\u9875\u9762\u52A0\u8F7D\u540E\u8FD8\u6CA1\u6709\u5339\u914D\u7684 Echoes \u65E5\u5FD7\u3002", className: "ec-console" })
     );
   });
-  const unsubscribe = subscribeConsole(draw);
-  ctx.signal.addEventListener("abort", unsubscribe, { once: true });
+  const scheduleDraw = () => {
+    if (ui.paused || ctx.signal.aborted || frame !== void 0) return;
+    frame = requestAnimationFrame(() => {
+      frame = void 0;
+      if (!ui.paused && !ctx.signal.aborted) draw();
+    });
+  };
+  const unsubscribe = subscribeConsole(scheduleDraw);
+  ctx.signal.addEventListener("abort", () => {
+    unsubscribe();
+    if (frame !== void 0) cancelAnimationFrame(frame);
+  }, { once: true });
   draw();
   return card("\u6D4F\u89C8\u5668\u65E5\u5FD7", { description: "\u672C\u6B21\u9875\u9762\u52A0\u8F7D\u540E Echoes \u8F93\u51FA\u7684\u6D4F\u89C8\u5668\u65E5\u5FD7\uFF08\u5DF2\u8131\u654F\uFF0C\u6700\u591A 500 \u6761\uFF09\uFF0C\u4E0D\u5305\u542B\u670D\u52A1\u5668\u7EC8\u7AEF\u8F93\u51FA\u3002" }, host);
 }
@@ -50544,6 +50686,7 @@ function diagnosticsPage(ctx) {
   let lastReport = null;
   const run = async () => {
     const inspected = await inspectWorldbookDiagnostics();
+    if (ctx.signal.aborted) return;
     const helper6 = window.TavernHelper;
     const settings = getSettings();
     const endpoints = [...settings.generationGroups, ...settings.retrieval.embeddingGroups, ...settings.retrieval.rerankSets].flatMap((group) => group.endpoints);
@@ -50555,6 +50698,7 @@ function diagnosticsPage(ctx) {
       tavernHelper: Object.fromEntries(["getWorldbook", "updateWorldbookWith", "getChatMessages", "setChatMessages"].map((key2) => [key2, typeof helper6?.[key2] === "function"])),
       credentialIds: [...new Set(endpoints.flatMap((endpoint) => endpoint.credentialId ? [endpoint.credentialId] : []))]
     }));
+    if (ctx.signal.aborted) return;
     lastReport = result;
     selected.clear();
     fill(host, ...inspected.errors.map((message) => callout("warning", message)), table([
@@ -50661,14 +50805,18 @@ function swipeTexts(message) {
   return [String(message.mes ?? message.message ?? "")];
 }
 async function describeChat(chat = SillyTavern.getContext().chat) {
-  return Promise.all(chat.map(async (message, index) => ({
-    index,
-    stableId: stableId(message, index),
-    role: role(message),
-    swipeHashes: await Promise.all(swipeTexts(message).map(sha256Hex)),
-    selectedSwipe: Math.max(0, Number(message.swipe_id ?? 0) || 0),
-    message
-  })));
+  return Promise.all(chat.map(async (message, index) => {
+    const swipes = swipeTexts(message);
+    const swipeId = Number(message.swipe_id ?? 0);
+    return {
+      index,
+      stableId: stableId(message, index),
+      role: role(message),
+      swipeHashes: await Promise.all(swipes.map(sha256Hex)),
+      selectedSwipe: Number.isInteger(swipeId) && swipeId >= 0 && swipeId < swipes.length ? swipeId : 0,
+      message
+    };
+  }));
 }
 function variablesForSwipe(message, swipeId) {
   if (Array.isArray(message.variables)) return message.variables[swipeId] ?? {};
@@ -50699,39 +50847,49 @@ function restoreEchoesStatusValues(current, original) {
     };
   }
 }
-function messagePatch(descriptor, variables, extra, hidden) {
+function chatVariables(descriptor) {
+  return descriptor.swipeHashes.map((_, swipeId) => structuredClone(variablesForSwipe(descriptor.message, swipeId)));
+}
+function messagePatch(descriptor, variables, compressionMarker, hidden) {
   const swipes = swipeTexts(descriptor.message);
   const swipesInfo = swipes.map((_, index) => structuredClone(descriptor.message.swipe_info?.[index] ?? {}));
-  swipesInfo[descriptor.selectedSwipe] = extra;
+  const liveExtra = structuredClone(descriptor.message.extra ?? {});
+  const swipeInfo = swipesInfo[descriptor.selectedSwipe];
+  const selected = { ...liveExtra, ...swipeInfo };
+  if (liveExtra.echoes || swipeInfo?.echoes || compressionMarker !== void 0) {
+    selected.echoes = { ...liveExtra.echoes, ...swipeInfo?.echoes };
+    if (compressionMarker !== void 0) selected.echoes.compression = structuredClone(compressionMarker);
+    else delete selected.echoes.compression;
+  }
+  if (liveExtra.extra?.echoes || swipeInfo?.extra?.echoes) {
+    selected.extra = { ...liveExtra.extra, ...swipeInfo?.extra, echoes: { ...liveExtra.extra?.echoes, ...swipeInfo?.extra?.echoes } };
+    delete selected.extra.echoes.compression;
+  }
+  swipesInfo[descriptor.selectedSwipe] = selected;
   return {
     message_id: descriptor.index,
     is_hidden: hidden,
     swipe_id: descriptor.selectedSwipe,
     swipes,
-    swipes_data: swipes.map((_, index) => structuredClone(variables[index] ?? {})),
+    swipes_data: variables,
     swipes_info: swipesInfo
   };
 }
-function rollbackMessagePatch(current, original, expectedHidden) {
-  const variables = structuredClone(current.message.variables ?? []);
-  const originalVariables = structuredClone(original.variables ?? []);
-  restoreEchoesStatusValues(variables, originalVariables);
-  const extra = structuredClone(current.message.extra ?? {});
-  if (extra.echoes?.compression) delete extra.echoes.compression;
-  const originalCompression = original.extra?.echoes?.compression;
-  if (originalCompression) {
-    extra.echoes = {
-      ...extra.echoes ?? {},
-      compression: structuredClone(originalCompression)
-    };
+function assertNoSwipeTextDrift(descriptor) {
+  if (hasSwipeTextDrift(descriptor.message)) {
+    throw new Error(`\u7B2C ${descriptor.index} \u697C\u6B63\u6587\u4E0E\u5F53\u524D\u5206\u652F\u4E0D\u4E00\u81F4\uFF0C\u672A\u5199\u5165\u6D88\u606F\u3002`);
   }
+}
+function rollbackMessagePatch(current, original, expectedHidden) {
+  const before = chatVariables(current);
+  const variables = structuredClone(before);
+  restoreEchoesStatusValues(variables, chatVariables({ ...current, message: original }));
+  const originalCompression = original.extra?.echoes?.compression;
   const currentHidden = Boolean(current.message.is_system ?? current.message.is_hidden);
-  return messagePatch(
-    current,
-    variables,
-    extra,
-    currentHidden === expectedHidden ? Boolean(original.is_system ?? original.is_hidden) : currentHidden
-  );
+  const hidden = currentHidden === expectedHidden ? Boolean(original.is_system ?? original.is_hidden) : currentHidden;
+  if (stableJson(variables) === stableJson(before) && stableJson(originalCompression) === stableJson(current.message.extra?.echoes?.compression) && hidden === currentHidden) return;
+  assertNoSwipeTextDrift(current);
+  return messagePatch(current, variables, originalCompression, hidden);
 }
 function assertWorldbookOwner(entries, chatId) {
   for (const entry of entries) {
@@ -50773,7 +50931,7 @@ function validatePortableEntry(entry) {
   else if (kind === "summary_slice") {
     summarySliceSchema.parse({
       id: echoes.summaryId,
-      timestamp: echoes.timestamp,
+      timestamp: echoes.timestamp || "\u65F6\u95F4\u4E0D\u660E",
       title: echoes.title,
       content: entry.content,
       tags: echoes.tags,
@@ -50787,6 +50945,8 @@ function validatePortableEntry(entry) {
   else if (kind === "memory_history") memoryHistorySchema.parse(echoes.record);
 }
 function portableEntry(entry) {
+  const extra = structuredClone(entry.extra ?? {});
+  if (extra.echoes?.kind === "summary_slice") extra.echoes.timestamp ||= "\u65F6\u95F4\u4E0D\u660E";
   return {
     sourceUid: entry.uid,
     name: entry.name,
@@ -50797,7 +50957,7 @@ function portableEntry(entry) {
     ...entry.probability !== void 0 ? { probability: entry.probability } : {},
     ...entry.recursion ? { recursion: structuredClone(entry.recursion) } : {},
     ...entry.effect ? { effect: structuredClone(entry.effect) } : {},
-    extra: structuredClone(entry.extra ?? {})
+    extra
   };
 }
 function withoutIntegrity(backup) {
@@ -50968,7 +51128,7 @@ function worldbookNamespaceReplacements(backup, targetChatId) {
   }
   return replacements;
 }
-async function rewriteEntry(entry, mode, backup, targetChatId, replacements, targetById) {
+async function rewriteEntry(entry, mode, backup, targetChatId, replacements, targetById, confirmedStart) {
   const rewritten = structuredClone(entry);
   const echoes = rewritten.extra.echoes;
   const kind = String(echoes.kind ?? "");
@@ -51007,8 +51167,7 @@ async function rewriteEntry(entry, mode, backup, targetChatId, replacements, tar
       try {
         const current = mappedMessages(overview.batch.messageIds, targetById);
         const oldIdentity = current.map((message, index) => ({ ...message, id: original.messageIds[index] }));
-        const positions = overview.batch.messageIds.map((id) => targetById.get(id)?.index);
-        if (original.state === "stale" || !positions.every((index, offset) => index !== void 0 && index === positions[0] + offset) || await sourceMessagesHash(oldIdentity) !== original.sourceHash) overview.batch.state = "stale";
+        if (original.state === "stale" || confirmedStart(overview.batch) === null || await sourceMessagesHash(oldIdentity) !== original.sourceHash) overview.batch.state = "stale";
         else {
           overview.batch.sourceHash = await sourceMessagesHash(current);
           if (overview.contentSourceHash === original.sourceHash) overview.contentSourceHash = overview.batch.sourceHash;
@@ -51026,6 +51185,7 @@ async function rewriteEntry(entry, mode, backup, targetChatId, replacements, tar
   } else if (kind === "summary_slice") {
     const originalBatch = entry.extra.echoes.batch;
     echoes.version = 2;
+    echoes.timestamp ||= "\u65F6\u95F4\u4E0D\u660E";
     echoes.summaryId = replacement(echoes.summaryId, replacements);
     echoes.batch.id = replacement(echoes.batch.id, replacements);
     echoes.batch.startMessageId = replacement(echoes.batch.startMessageId, replacements);
@@ -51045,9 +51205,7 @@ async function rewriteEntry(entry, mode, backup, targetChatId, replacements, tar
       try {
         const current = mappedMessages(echoes.batch.messageIds.map(String), targetById);
         const originalIdentity = current.map((message, index) => ({ ...message, id: String(originalBatch.messageIds[index]) }));
-        const positions = echoes.batch.messageIds.map((id) => targetById.get(id)?.index);
-        const contiguous = positions.every((index, offset) => index !== void 0 && index === positions[0] + offset);
-        if (originalBatch.state !== "stale" && contiguous && await sourceMessagesHash(originalIdentity) === originalBatch.sourceHash) {
+        if (originalBatch.state !== "stale" && confirmedStart(echoes.batch) !== null && await sourceMessagesHash(originalIdentity) === originalBatch.sourceHash) {
           echoes.batch.sourceHash = await sourceMessagesHash(current);
         } else {
           echoes.batch.state = "stale";
@@ -51064,6 +51222,7 @@ async function rewriteEntry(entry, mode, backup, targetChatId, replacements, tar
       echoes.catalog.automation = { enabled: false };
       if (echoes.catalog.creativePreferences) echoes.catalog.creativePreferences.enabled = false;
       delete echoes.catalog.lastProcessedMessageId;
+      delete echoes.catalog.lastProcessedMessageHash;
     }
   } else if (kind === "row" && mode === "seed_memories") {
     echoes.source = { kind: "migration", messageIds: [] };
@@ -51244,14 +51403,15 @@ var EchoesBackupManager = class {
       const safetyText = serializeBackup(safetyBackup);
       onSafetyBackup?.(safetyBackup, safetyText);
       const originalChat = new Map(baselineTarget.map((item) => [
-        item.stableId,
+        item.index,
         structuredClone(item.message)
       ]));
       const replacements = worldbookNamespaceReplacements(backup, current.chatId);
       const mapping = new Map(plan.mappedMessages.map((item) => [item.sourceStableId, item.targetStableId]));
       for (const [source, target] of mapping) replacements.set(source, target);
       const targetById = new Map(baselineTarget.map((item) => [item.stableId, item]));
-      const incoming = reconcileBatchOverviewEntries(await Promise.all(backup.worldbookEntries.map((entry) => rewriteEntry(entry, plan.mode, backup, current.chatId, replacements, targetById))));
+      const confirmedStart = createBatchOrder(indexedChatMessages().map(({ message }) => message)).confirmedStart;
+      const incoming = reconcileBatchOverviewEntries(await Promise.all(backup.worldbookEntries.map((entry) => rewriteEntry(entry, plan.mode, backup, current.chatId, replacements, targetById, confirmedStart))));
       if (plan.mode === "seed_memories") {
         const latest = [...backup.messages].reverse().map((message) => message.statusSnapshots.find((item) => item.swipeId === message.selectedSwipe)?.value).find((snapshot) => Boolean(snapshot));
         if (latest) {
@@ -51307,15 +51467,36 @@ var EchoesBackupManager = class {
         }
       }
       const originalSettings = plan.restoreGlobalSettings ? structuredClone(getSettings()) : null;
-      const expectedHidden = /* @__PURE__ */ new Map();
-      let messagesWritten = false;
+      const sourceById = new Map(backup.messages.map((item) => [item.stableId, item]));
+      const sourceByTarget = new Map(plan.mappedMessages.map((item) => [item.targetIndex, sourceById.get(item.sourceStableId)]));
+      const buildPatches = (targetMessages) => targetMessages.flatMap((descriptor) => {
+        const target = descriptor.message;
+        const sourceCompression = sourceByTarget.get(descriptor.index)?.compression;
+        const nextCompression = sourceCompression && validSummaryBatches.has(String(replacement(sourceCompression.batchId, replacements))) ? rewriteCompressionReferences(sourceCompression, replacements) : void 0;
+        const before = chatVariables(descriptor);
+        const variables = structuredClone(before);
+        for (const value of variables) {
+          if (value && typeof value === "object") delete value.echoes_status;
+        }
+        for (const { targetSwipeId, snapshot } of rewrittenSnapshotsByTarget.get(descriptor.stableId) ?? []) {
+          variables[targetSwipeId] = { ...variables[targetSwipeId], echoes_status: snapshot };
+        }
+        const currentCompression = target.extra?.echoes?.compression;
+        const currentHidden = Boolean(target.is_system ?? target.is_hidden);
+        const hidden = nextCompression?.hiddenByEchoes ? true : currentCompression?.hiddenByEchoes ? false : currentHidden;
+        const info = target.swipe_info?.[descriptor.selectedSwipe];
+        if (stableJson(before) === stableJson(variables) && stableJson(currentCompression) === stableJson(nextCompression) && !info?.extra?.echoes?.compression && !target.extra?.extra?.echoes?.compression && (info?.echoes?.compression === void 0 || stableJson(info.echoes.compression) === stableJson(nextCompression)) && currentHidden === hidden) return [];
+        assertNoSwipeTextDrift(descriptor);
+        return [messagePatch(descriptor, variables, nextCompression, hidden)];
+      });
+      const patchedFloors = /* @__PURE__ */ new Map();
       let settingsWritten = false;
       let worldbookWriteStarted = false;
       let writtenEntries;
       try {
+        buildPatches(await this.assertRestoreTarget(backup, plan));
         invalidateRecall(current.worldbookName);
         invalidateStatusTasks();
-        await this.assertRestoreTarget(backup, plan);
         await api.updateWorldbookWith(current.worldbookName, (entries) => {
           if (stableJson(entries) !== stableJson(originalEntries)) throw new Error("\u4E16\u754C\u4E66\u5DF2\u53D8\u5316\uFF0C\u672A\u6267\u884C\u6062\u590D\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8\u3002");
           this.assertRestoreBinding(plan);
@@ -51327,39 +51508,11 @@ var EchoesBackupManager = class {
           ];
         });
         writtenEntries = structuredClone(await api.getWorldbook(current.worldbookName));
-        const targetMessages = await this.assertRestoreTarget(backup, plan);
-        const sourceByTarget = /* @__PURE__ */ new Map();
-        if (plan.mode === "equivalent_chat") {
-          const sourceById = new Map(backup.messages.map((item) => [item.stableId, item]));
-          for (const item of plan.mappedMessages) sourceByTarget.set(item.targetIndex, sourceById.get(item.sourceStableId));
+        const patches = buildPatches(await this.assertRestoreTarget(backup, plan));
+        if (patches.length) {
+          for (const patch of patches) patchedFloors.set(patch.message_id, patch.is_hidden);
+          await api.setChatMessages(patches, { refresh: "affected" });
         }
-        const patches = targetMessages.map((descriptor, index) => {
-          if (descriptor.index !== index) throw new Error("The target transcript indexes changed during restore.");
-          const target = descriptor.message;
-          const source = sourceByTarget.get(index);
-          const variables = structuredClone(target.variables ?? []);
-          for (const value of Object.values(variables)) {
-            if (value && typeof value === "object") delete value.echoes_status;
-          }
-          for (const { targetSwipeId, snapshot } of rewrittenSnapshotsByTarget.get(descriptor.stableId) ?? []) {
-            variables[targetSwipeId] = { ...variables[targetSwipeId] ?? {}, echoes_status: snapshot };
-          }
-          const extra = structuredClone(target.extra ?? {});
-          const wasEchoesHidden = Boolean(extra.echoes?.compression?.hiddenByEchoes);
-          if (extra.echoes?.compression) delete extra.echoes.compression;
-          const validCompression = source?.compression && validSummaryBatches.has(String(replacement(source.compression.batchId, replacements)));
-          if (validCompression) {
-            extra.echoes = {
-              ...extra.echoes ?? {},
-              compression: rewriteCompressionReferences(source.compression, replacements)
-            };
-          }
-          const hidden = validCompression && source?.compression?.hiddenByEchoes ? true : wasEchoesHidden ? false : Boolean(target.is_system ?? target.is_hidden);
-          expectedHidden.set(descriptor.stableId, hidden);
-          return messagePatch(descriptor, variables, extra, hidden);
-        });
-        messagesWritten = true;
-        await api.setChatMessages(patches, { refresh: "affected" });
         if (plan.restoreGlobalSettings && backup.globalSettings) {
           const restored = parseImportedSettings(backup.globalSettings);
           const credentials = await Promise.resolve().then(() => (init_client(), client_exports)).then(({ echoesApi: echoesApi2 }) => echoesApi2.listCredentials());
@@ -51382,19 +51535,17 @@ var EchoesBackupManager = class {
             rollbackErrors.push(rollbackError);
           }
         }
-        if (messagesWritten) {
+        if (patchedFloors.size) {
           try {
             const rollbackTarget = await this.assertRestoreTarget(backup, plan);
-            const rollbackPatches = rollbackTarget.map((descriptor) => {
-              const original = originalChat.get(descriptor.stableId);
-              if (!original) throw new Error("The target transcript cannot be mapped for rollback.");
-              return rollbackMessagePatch(
-                descriptor,
-                original,
-                expectedHidden.get(descriptor.stableId) ?? Boolean(descriptor.message.is_system ?? descriptor.message.is_hidden)
-              );
+            const rollbackPatches = rollbackTarget.flatMap((descriptor) => {
+              const expectedHidden = patchedFloors.get(descriptor.index);
+              if (expectedHidden === void 0) return [];
+              const original = originalChat.get(descriptor.index);
+              const patch = rollbackMessagePatch(descriptor, original, expectedHidden);
+              return patch ? [patch] : [];
             });
-            await api.setChatMessages(rollbackPatches, { refresh: "all" });
+            if (rollbackPatches.length) await api.setChatMessages(rollbackPatches, { refresh: "affected" });
           } catch (rollbackError) {
             rollbackErrors.push(rollbackError);
           }
@@ -51815,7 +51966,13 @@ async function resetCurrentChat(preview2, summary, progress = () => {
         if (JSON.stringify(SillyTavern.getContext().chat) !== preview2.chatToken) {
           throw new Error("\u6D88\u606F\u5DF2\u5728\u9884\u89C8\u540E\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8\u5E76\u786E\u8BA4\u3002");
         }
-        const patches = SillyTavern.getContext().chat.map(resetMessagePatch).filter((patch) => patch !== null);
+        const chat = SillyTavern.getContext().chat;
+        const patches = chat.flatMap((message, index) => {
+          const patch = resetMessagePatch(message, index);
+          if (!patch) return [];
+          if (hasSwipeTextDrift(message)) throw new Error(`\u7B2C ${index} \u697C\u6B63\u6587\u4E0E\u5F53\u524D\u5206\u652F\u4E0D\u4E00\u81F4\uFF0C\u672A\u6E05\u7406\u804A\u5929\u6570\u636E\u3002`);
+          return [patch];
+        });
         guard();
         if (patches.length) await helper6.setChatMessages(patches, { refresh: "all" });
         guard();
@@ -52518,11 +52675,11 @@ function installStatusFloatingButton(onUpdated, openTasks) {
     const failed = (trace?.outcome === "failed" || trace?.outcome === "decision_required") && (!current || current.snapshot.updatedAt < trace.startedAt);
     const stale = !current || SillyTavern.getContext().chat.some((message, index) => index > current.messageIndex && message.is_user !== true && message.role !== "user" && Boolean(String(message.mes ?? message.message ?? "").trim()));
     const plan = planStatusInjection(state.catalog, current?.snapshot.state ?? state.catalog.profile.initialState);
-    const size = plan.blocked ? `\u72B6\u6001\u7EA6 ${plan.tokens} Token\uFF0C\u8D85\u8FC7\u6CE8\u5165\u4E0A\u9650 ${plan.limit}\uFF0C\u751F\u6210\u65F6\u4E0D\u4F1A\u6CE8\u5165\uFF1B\u8BF7\u5728\u72B6\u6001\u9875\u6574\u7406` : plan.warning ? `\u72B6\u6001\u7EA6 ${plan.tokens} Token\uFF0C\u504F\u5927\uFF0C\u5EFA\u8BAE\u6574\u7406` : "";
-    root.dataset.state = activity.running ? "running" : failed ? "failed" : plan.blocked ? "oversized" : stale ? "pending" : "ready";
+    const size = plan.overLimit ? `\u72B6\u6001\u7EA6 ${plan.tokens} Token\uFF0C\u8D85\u8FC7\u5EFA\u8BAE\u4E0A\u9650 ${plan.limit}\uFF08\u4ECD\u4F1A\u6B63\u5E38\u6CE8\u5165\uFF09\uFF1B\u8BF7\u5728\u72B6\u6001\u9875\u6574\u7406` : plan.warning ? `\u72B6\u6001\u7EA6 ${plan.tokens} Token\uFF0C\u504F\u5927\uFF0C\u5EFA\u8BAE\u6574\u7406` : "";
+    root.dataset.state = activity.running ? "running" : failed ? "failed" : plan.overLimit ? "oversized" : stale ? "pending" : "ready";
     root.dataset.size = plan.warning ? "large" : "normal";
-    label.textContent = activity.running ? "\u72B6\u6001\u66F4\u65B0\u4E2D" : failed ? "\u72B6\u6001\u66F4\u65B0\u5931\u8D25" : plan.blocked ? "\u72B6\u6001\u8FC7\u5927" : stale ? "\u72B6\u6001\u5F85\u540C\u6B65" : "\u72B6\u6001\u8BB0\u5FC6";
-    glyph.className = "fa-solid " + (activity.running ? "fa-spinner fa-spin" : failed || plan.blocked ? "fa-triangle-exclamation" : "fa-arrows-rotate");
+    label.textContent = activity.running ? "\u72B6\u6001\u66F4\u65B0\u4E2D" : failed ? "\u72B6\u6001\u66F4\u65B0\u5931\u8D25" : plan.overLimit ? "\u72B6\u6001\u504F\u5927" : stale ? "\u72B6\u6001\u5F85\u540C\u6B65" : "\u72B6\u6001\u8BB0\u5FC6";
+    glyph.className = "fa-solid " + (activity.running ? "fa-spinner fa-spin" : failed || plan.overLimit ? "fa-triangle-exclamation" : "fa-arrows-rotate");
     button2.disabled = activity.running;
     button2.setAttribute("aria-busy", String(activity.running));
     button2.title = (activity.running ? activity.message || "\u6B63\u5728\u66F4\u65B0\u72B6\u6001" : failed ? `${trace?.message ?? "\u72B6\u6001\u66F4\u65B0\u5931\u8D25"}
@@ -52725,7 +52882,6 @@ function initialize() {
   };
   events?.on("chat_changed", refresh);
   events?.on("chat_id_changed", refresh);
-  window.addEventListener("echoes-status-configuration-changed", invalidateStatusTasks);
   const reportClearFailure = (label) => (error62) => {
     console.error(`[Echoes] ${label}\u4E34\u65F6\u6CE8\u5165\u6E05\u7406\u5931\u8D25`, error62);
     toastr.error(error62 instanceof Error ? error62.message : String(error62), `Echoes ${label}\u6E05\u7406\u5931\u8D25`);
