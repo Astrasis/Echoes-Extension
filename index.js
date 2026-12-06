@@ -24514,7 +24514,7 @@ var init_client = __esm({
 
 // src/shared/build-info.ts
 init_domain();
-var ECHOES_BUILD_INFO = { appVersion: "4.3.5", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
+var ECHOES_BUILD_INFO = { appVersion: "4.3.6", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
 
 // src/extension/summary/summary-coordinator.ts
 init_summary_prompts();
@@ -33405,10 +33405,6 @@ var CompressionCoordinator = class {
       const snapshot = await this.snapshot(state);
       const updates = [];
       for (const message of snapshot.raw) {
-        if (hasSwipeTextDrift2(snapshot.sources[message.message_id]?.entry, message)) {
-          console.warn(`[Echoes] Skipping restore for floor ${message.message_id} because message text and selected swipe are out of sync.`);
-          continue;
-        }
         const item = snapshot.markers.get(message.message_id) ?? null;
         const id = snapshot.messageIdByFloor.get(message.message_id) ?? "";
         const coveredBatchId = snapshot.plan.batchByMessageId.get(id);
@@ -33418,6 +33414,9 @@ var CompressionCoordinator = class {
         const owned = Boolean(item?.hiddenByEchoes);
         const covered = snapshot.plan.coveredMessageIds.has(id);
         if (!owned && !covered) continue;
+        if (hasSwipeTextDrift2(snapshot.sources[message.message_id]?.entry, message)) {
+          throw new Error(`\u7B2C ${message.message_id} \u697C\u6B63\u6587\u4E0E\u5F53\u524D\u5206\u652F\u4E0D\u4E00\u81F4\uFF0C\u65E0\u6CD5\u6062\u590D\u539F\u6D88\u606F\uFF1B\u64CD\u4F5C\u5DF2\u53D6\u6D88\uFF0C\u603B\u7ED3\u4E0E\u9690\u85CF\u72B6\u6001\u4FDD\u6301\u4E0D\u53D8\u3002`);
+        }
         const compression2 = nextMarker(
           item,
           state.catalog.namespaceId,
@@ -33434,7 +33433,7 @@ var CompressionCoordinator = class {
         });
       }
       if (beforeWrite) await this.runBeforeWrite(snapshot, updates, beforeWrite);
-      await this.applySnapshot(snapshot, updates);
+      await this.applySnapshot(snapshot, updates, true);
       return this.statusFromSnapshot(await this.snapshot(state));
     });
   }
@@ -33666,16 +33665,19 @@ var CompressionCoordinator = class {
     }
     return current;
   }
-  applySnapshot(snapshot, updates) {
-    return this.apply(snapshot.state, snapshot, updates, updates.map(({ floor }) => floor), this.sourceThrough(snapshot, updates));
+  applySnapshot(snapshot, updates, rejectDrifted = false) {
+    return this.apply(snapshot.state, snapshot, updates, updates.map(({ floor }) => floor), this.sourceThrough(snapshot, updates), rejectDrifted);
   }
-  async apply(state, before, updates, floors, through) {
+  async apply(state, before, updates, floors, through, rejectDrifted = false) {
     if (floors.length === 0) return;
     const current = this.revalidate(state, before, floors, through);
     const safeUpdates = updates.filter(({ floor }) => {
       const message = current.byFloor.get(floor);
       const entry = current.sources[floor]?.entry;
       if (hasSwipeTextDrift2(entry, message)) {
+        if (rejectDrifted) {
+          throw new Error(`\u7B2C ${floor} \u697C\u6B63\u6587\u4E0E\u5F53\u524D\u5206\u652F\u4E0D\u4E00\u81F4\uFF0C\u53EF\u89C1\u6027\u672A\u5199\u5165\u3002`);
+        }
         console.warn(`[Echoes] Skipping compression write for floor ${floor} because message text and selected swipe are out of sync.`);
         return false;
       }
@@ -33720,6 +33722,9 @@ var CompressionCoordinator = class {
         const actual = this.visibility(before, change.floor);
         if (sameVisibility(actual, change.before)) continue;
         if (!sameVisibility(actual, change.after)) throw new Error(`\u7B2C ${change.floor} \u697C\u53EF\u89C1\u6027\u5DF2\u88AB\u540E\u7EED\u4FEE\u6539\uFF0C\u672A\u8986\u76D6\u3002`);
+        if (hasSwipeTextDrift2(before.sources[change.floor]?.entry, message)) {
+          throw new Error(`\u7B2C ${change.floor} \u697C\u6B63\u6587\u4E0E\u5F53\u524D\u5206\u652F\u4E0D\u4E00\u81F4\uFF0C\u64A4\u9500\u5DF2\u53D6\u6D88\u3002`);
+        }
         updates.push({ floor: change.floor, marker: change.before.marker, hidden: change.before.hidden });
       }
       const floors = changes.map(({ floor }) => floor);
@@ -33727,7 +33732,7 @@ var CompressionCoordinator = class {
       this.revalidate(state, before, floors, through);
       const result = await restoreMemory();
       this.assertCurrent(state);
-      await this.apply(state, before, updates, floors, through);
+      await this.apply(state, before, updates, floors, through, true);
       return result;
     });
   }
@@ -36976,11 +36981,13 @@ ${failures.join("\n")}`,
               const previous = await echoesApi.getJob(part.jobId);
               await recordDraftJob(draft, index, previous);
               if (["failed", "cancelled", "ambiguous"].includes(previous.status)) {
-                if (previous.status === "ambiguous") {
-                  const uncertainLegacyDispatch = previous.error?.code === UNCERTAIN_LEGACY_DISPATCH;
-                  if (resendPermission?.mode === "automatic" && (uncertainLegacyDispatch || !resendPermission.allowAmbiguousResend)) {
+                const category = classifyTaskFailure(new JobFailedError(previous));
+                if (resendPermission?.mode === "automatic") {
+                  if (category === "manual" || category === "ambiguous" && !resendPermission.allowAmbiguousResend) {
                     throw new JobFailedError(previous);
                   }
+                } else if (previous.status === "ambiguous") {
+                  const uncertainLegacyDispatch = previous.error?.code === UNCERTAIN_LEGACY_DISPATCH;
                   if ((!resendPermission?.allowAmbiguousResend || uncertainLegacyDispatch) && !await confirmAction({
                     title: `\u91CD\u8BD5\u5B50\u8BF7\u6C42 ${index + 1}\uFF1F`,
                     cost: true,
@@ -38736,42 +38743,47 @@ async function evaluateExtractionOperations(rawOperations, options) {
         const detailNote = !manual && options.contextPolicy?.enabled && !selectedIds.has(nameCollision.id) ? "\uFF0C\u4E14\u8BE5\u6761\u76EE\u672A\u5165\u9009\u672C\u6279\u5199\u8868\u8BE6\u60C5" : "";
         throw new Error(`\u540D\u79F0\u6216\u5DF2\u58F0\u660E\u522B\u540D\u5DF2\u5B58\u5728\uFF1A${name}\u3002\u8BF7\u6838\u5BF9\u8EAB\u4EFD\uFF0C\u672A\u81EA\u52A8\u5408\u5E76\u5B9E\u4F53\uFF08\u51B2\u7A81\u6761\u76EE\uFF1A\u201C${nameCollision.dataName}\u201D${detailNote}\uFF09\u3002`);
       }
-      const aliasesToCheck = (() => {
-        if (effective.action === "add") {
-          const preview2 = {
-            ...effective.aliases ? { aliases: effective.aliases } : {},
-            id: "",
-            typeId: effective.typeId,
-            dataName: effective.dataName,
-            keywords: effective.keywords,
-            status: effective.status,
-            values: effective.values,
-            enabled: true,
-            source: { kind: "extraction", messageIds: [] },
-            revision: 1,
-            createdAt: "",
-            updatedAt: ""
-          };
-          return declaredAliases(preview2, options.types, options.businessRegex);
-        }
-        if (effective.action === "update") {
-          if (!existingRow) return effective.changes.aliases ?? [];
-          const previousSet = new Set(
-            declaredAliases(existingRow, options.types, options.businessRegex).map((item) => item.trim().toLocaleLowerCase())
-          );
+      let aliasesToCheck;
+      if (effective.action === "add") {
+        const preview2 = {
+          ...effective.aliases ? { aliases: effective.aliases } : {},
+          id: "__preview_add__",
+          typeId: effective.typeId,
+          dataName: effective.dataName,
+          keywords: effective.keywords,
+          status: effective.status,
+          values: effective.values,
+          enabled: true,
+          source: { kind: "extraction", messageIds: [] },
+          revision: 1,
+          createdAt: "",
+          updatedAt: ""
+        };
+        const computed = await options.computeAliases([preview2]);
+        options.signal?.throwIfAborted();
+        aliasesToCheck = computed[preview2.id] ?? [];
+      } else if (effective.action === "update") {
+        if (!existingRow) {
+          aliasesToCheck = effective.changes.aliases ?? [];
+        } else {
+          const previousAliases = Object.hasOwn(aliasIndex, existingRow.id) ? aliasIndex[existingRow.id] ?? [] : (await options.computeAliases([existingRow]))[existingRow.id] ?? [];
+          options.signal?.throwIfAborted();
+          const previousSet = new Set(previousAliases.map((item) => item.trim().toLocaleLowerCase()));
           const mergedPreview = {
             ...existingRow,
+            id: "__preview_update__",
             ...effective.changes.aliases ? { aliases: effective.changes.aliases } : {},
             values: { ...existingRow.values, ...effective.changes.values ?? {} }
           };
           const explicitSet = new Set((effective.changes.aliases ?? []).map((item) => item.trim().toLocaleLowerCase()));
-          return declaredAliases(mergedPreview, options.types, options.businessRegex).filter((alias) => {
+          const mergedAliases = (await options.computeAliases([mergedPreview]))[mergedPreview.id] ?? [];
+          options.signal?.throwIfAborted();
+          aliasesToCheck = mergedAliases.filter((alias) => {
             const normalized = alias.trim().toLocaleLowerCase();
             return explicitSet.has(normalized) || !previousSet.has(normalized);
           });
         }
-        return void 0;
-      })();
+      }
       const aliasCollision = aliasesToCheck?.map((alias) => extractionNameCollision(
         identityRows,
         options.types,
@@ -49377,6 +49389,12 @@ function createMessageEditor(role2, handlers) {
   textarea.rows = role2 === "user" ? 4 : 6;
   if (role2 === "user") textarea.maxLength = 1e5;
   textarea.setAttribute("aria-label", role2 === "user" ? "\u7F16\u8F91\u7528\u6237\u6D88\u606F" : "\u7F16\u8F91 AI \u56DE\u590D");
+  let initial = "";
+  const syncDirty = () => {
+    if (root.hidden || textarea.value === initial) delete root.dataset.dirty;
+    else root.dataset.dirty = "true";
+  };
+  textarea.addEventListener("input", syncDirty);
   const cancel = button("\u53D6\u6D88", handlers.onCancel, { variant: "ghost", small: true });
   const save = button("\u4FDD\u5B58", handlers.onSave, { variant: "primary", small: true, icon: "check" });
   const saveAndRegenerate = handlers.onSaveAndRegenerate ? button("\u4FDD\u5B58\u5E76\u91CD\u65B0\u751F\u6210", handlers.onSaveAndRegenerate, { variant: "secondary", small: true, icon: "rotate" }) : void 0;
@@ -49399,7 +49417,20 @@ function createMessageEditor(role2, handlers) {
     h("div", "ec-row ec-discussion-editor-actions", cancel, saveAndRegenerate ?? null, save)
   );
   root.hidden = true;
-  return { root, textarea, save, saveAndRegenerate };
+  return {
+    root,
+    textarea,
+    save,
+    saveAndRegenerate,
+    setInitial: (value) => {
+      initial = value;
+      textarea.value = value;
+      delete root.dataset.dirty;
+    },
+    clearDirty: () => {
+      delete root.dataset.dirty;
+    }
+  };
 }
 function discussionPage(ctx) {
   const workflow = getSettings().generationWorkflows.discussion;
@@ -49495,7 +49526,7 @@ function discussionPage(ctx) {
     const view = views.get(runId);
     if (!current || !view || !isRegenerable(current) || discussionCoordinator.running) return;
     const editor = role2 === "user" ? view.userEditor : view.replyEditor;
-    editor.textarea.value = role2 === "user" ? current.prompt : current.text;
+    editor.setInitial(role2 === "user" ? current.prompt : current.text);
     view.editing[role2] = true;
     render();
     editor.textarea.focus();
@@ -49505,7 +49536,9 @@ function discussionPage(ctx) {
   const closeEditor = (runId, role2) => {
     const view = views.get(runId);
     if (!view || !view.editing[role2]) return;
+    const editor = role2 === "user" ? view.userEditor : view.replyEditor;
     view.editing[role2] = false;
+    editor.clearDirty();
     render();
   };
   const saveEditedMessage = (runId, role2) => {
@@ -49515,6 +49548,7 @@ function discussionPage(ctx) {
     const editor = role2 === "user" ? view.userEditor : view.replyEditor;
     discussionCoordinator.editMessage(runId, role2, editor.textarea.value);
     view.editing[role2] = false;
+    editor.clearDirty();
     render();
     toast("\u5DF2\u4FDD\u5B58\u4FEE\u6539", "success");
   };
@@ -49540,6 +49574,7 @@ function discussionPage(ctx) {
     }
     discussionCoordinator.editMessage(runId, "user", nextPrompt);
     view.editing.user = false;
+    view.userEditor.clearDirty();
     render();
     await discussionCoordinator.regenerate(runId);
   };
@@ -49692,6 +49727,8 @@ function discussionPage(ctx) {
       if (!editable) {
         view.editing.user = false;
         view.editing.assistant = false;
+        view.userEditor.clearDirty();
+        view.replyEditor.clearDirty();
       }
       view.userBox.classList.toggle("is-editing", view.editing.user);
       view.prompt.hidden = view.editing.user;
@@ -50919,9 +50956,19 @@ function snapshots(descriptor) {
     return parsed.success ? [{ swipeId, value: parsed.data }] : [];
   });
 }
-function compression(message) {
-  const value = message.extra?.echoes?.compression;
-  return value && typeof value === "object" ? structuredClone(value) : void 0;
+function compression(message, selectedSwipe) {
+  const info = selectedSwipe !== void 0 ? message?.swipe_info?.[selectedSwipe] : void 0;
+  const candidates = [
+    message?.extra?.echoes?.compression,
+    message?.extra?.extra?.echoes?.compression,
+    info?.echoes?.compression,
+    info?.extra?.echoes?.compression
+  ];
+  for (const candidate of candidates) {
+    const parsed = messageCompressionMarkerSchema.safeParse(candidate);
+    if (parsed.success) return structuredClone(parsed.data);
+  }
+  return void 0;
 }
 function restoreEchoesStatusValues(current, original) {
   for (const value of Object.values(current)) {
@@ -50973,10 +51020,12 @@ function rollbackMessagePatch(current, original, expectedHidden) {
   const before = chatVariables(current);
   const variables = structuredClone(before);
   restoreEchoesStatusValues(variables, chatVariables({ ...current, message: original }));
-  const originalCompression = original.extra?.echoes?.compression;
+  const originalCompression = compression(original, current.selectedSwipe);
+  const currentCompression = compression(current.message, current.selectedSwipe);
   const currentHidden = Boolean(current.message.is_system ?? current.message.is_hidden);
   const hidden = currentHidden === expectedHidden ? Boolean(original.is_system ?? original.is_hidden) : currentHidden;
-  if (stableJson(variables) === stableJson(before) && stableJson(originalCompression) === stableJson(current.message.extra?.echoes?.compression) && hidden === currentHidden) return;
+  const info = current.message.swipe_info?.[current.selectedSwipe];
+  if (stableJson(variables) === stableJson(before) && stableJson(originalCompression) === stableJson(currentCompression) && !info?.extra?.echoes?.compression && !current.message.extra?.extra?.echoes?.compression && hidden === currentHidden) return;
   assertNoSwipeTextDrift(current);
   return messagePatch(current, variables, originalCompression, hidden);
 }
@@ -51363,24 +51412,30 @@ function disableMissingCredentialEndpoints(settings, available) {
   settings.retrieval.rerankSets.forEach((set3) => set3.endpoints.forEach(apply2));
 }
 var EchoesBackupManager = class {
-  async create(includeGlobalSettings = false) {
-    const { chatId, worldbookName } = currentWorldbook();
+  async create(includeGlobalSettings = false, boundTarget) {
     const api = helper5();
-    const [entries, chat] = await Promise.all([
+    const { chatId, worldbookName } = boundTarget ?? currentWorldbook();
+    const [entries, chat] = boundTarget ? [boundTarget.entries, boundTarget.chat] : await Promise.all([
       api.getWorldbook(worldbookName),
       describeChat()
     ]);
     if (SillyTavern.getContext().chatId !== chatId || api.getChatWorldbookName("current") !== worldbookName) throw new Error("The active chat or worldbook changed during backup.");
+    return this.buildBackup(chatId, worldbookName, entries, chat, includeGlobalSettings);
+  }
+  async buildBackup(chatId, worldbookName, entries, chat, includeGlobalSettings) {
     assertWorldbookOwner(entries, chatId);
-    const messages2 = chat.map((item) => ({
-      index: item.index,
-      stableId: item.stableId,
-      role: item.role,
-      swipeHashes: item.swipeHashes,
-      selectedSwipe: item.selectedSwipe,
-      statusSnapshots: snapshots(item),
-      ...compression(item.message) ? { compression: compression(item.message) } : {}
-    }));
+    const messages2 = chat.map((item) => {
+      const marker2 = compression(item.message, item.selectedSwipe);
+      return {
+        index: item.index,
+        stableId: item.stableId,
+        role: item.role,
+        swipeHashes: item.swipeHashes,
+        selectedSwipe: item.selectedSwipe,
+        statusSnapshots: snapshots(item),
+        ...marker2 ? { compression: marker2 } : {}
+      };
+    });
     const worldbookEntries = entries.filter(persistentEchoesEntry).flatMap((entry) => {
       try {
         const portable = portableEntry(entry);
@@ -51488,8 +51543,17 @@ var EchoesBackupManager = class {
       if (await echoesOnlyFingerprint(originalEntries) !== plan.targetWorldbookFingerprint) {
         throw new Error("Echoes \u4E16\u754C\u4E66\u6761\u76EE\u5DF2\u5728\u9884\u68C0\u540E\u53D8\u5316\uFF0C\u672A\u6267\u884C\u6062\u590D\uFF0C\u8BF7\u91CD\u65B0\u9884\u68C0\u3002");
       }
-      const safetyBackup = await this.create(plan.restoreGlobalSettings);
+      const safetyBackup = await this.create(plan.restoreGlobalSettings, {
+        chatId: current.chatId,
+        worldbookName: current.worldbookName,
+        entries: originalEntries,
+        chat: baselineTarget
+      });
+      this.assertRestoreBinding(plan);
       const safetyText = serializeBackup(safetyBackup);
+      if (onSafetyBackup && (safetyBackup.source.chatId !== current.chatId || safetyBackup.source.worldbookName !== current.worldbookName)) {
+        throw new Error("The active chat or worldbook changed during backup.");
+      }
       onSafetyBackup?.(safetyBackup, safetyText);
       const originalChat = new Map(baselineTarget.map((item) => [
         item.index,
@@ -51570,7 +51634,7 @@ var EchoesBackupManager = class {
         for (const { targetSwipeId, snapshot } of rewrittenSnapshotsByTarget.get(descriptor.stableId) ?? []) {
           variables[targetSwipeId] = { ...variables[targetSwipeId], echoes_status: snapshot };
         }
-        const currentCompression = target.extra?.echoes?.compression;
+        const currentCompression = compression(target, descriptor.selectedSwipe);
         const currentHidden = Boolean(target.is_system ?? target.is_hidden);
         const hidden = nextCompression?.hiddenByEchoes ? true : currentCompression?.hiddenByEchoes ? false : currentHidden;
         const info = target.swipe_info?.[descriptor.selectedSwipe];
