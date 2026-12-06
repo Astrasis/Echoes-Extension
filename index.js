@@ -22765,9 +22765,6 @@ function upgradeLegacyBatchOverviewPrompt(prompt) {
 function renderBatchOverviewPrompt(prompt, maxCharacters) {
   return prompt.replaceAll(BATCH_OVERVIEW_MAX_CHARACTERS_PLACEHOLDER, String(maxCharacters));
 }
-function batchOverviewTooLong(content, maxCharacters) {
-  return maxCharacters > 0 && content.trim().length > maxCharacters;
-}
 function batchOverviewHasCurrentSource(overview, batch = overview.batch) {
   return overview.batch.id === batch.id && overview.batch.sourceHash === batch.sourceHash && (overview.contentSourceHash === batch.sourceHash || overview.contentSourceHash === void 0);
 }
@@ -24517,7 +24514,7 @@ var init_client = __esm({
 
 // src/shared/build-info.ts
 init_domain();
-var ECHOES_BUILD_INFO = { appVersion: "4.3.4", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
+var ECHOES_BUILD_INFO = { appVersion: "4.3.5", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
 
 // src/extension/summary/summary-coordinator.ts
 init_summary_prompts();
@@ -40610,7 +40607,6 @@ async function prepareStatusRequest(options) {
 init_status_variables();
 
 // src/extension/injection-budget.ts
-var ALWAYS_ON_WARNING_TOKENS = 2e4;
 function estimateInjectionTokens(text) {
   return Math.ceil(new TextEncoder().encode(text).length / 3);
 }
@@ -40646,7 +40642,6 @@ function planInjectionBudget(items, overhead, config2) {
     requestedTokens,
     injectedTokens: used,
     alwaysOnTokens,
-    alwaysOnLimit: limit || ALWAYS_ON_WARNING_TOKENS,
     overflow: limit > 0 && used > limit,
     blocked: blocked2,
     categories: order.map((category) => ({
@@ -40665,19 +40660,17 @@ function planInjectionBudget(items, overhead, config2) {
 }
 
 // src/extension/status/status-injection.ts
-var STATUS_SIZE_WARNING_TOKENS = 4e3;
 function planStatusInjection(catalog, state) {
   const text = renderStatusInjection(catalog, state).trim();
   const tokens = estimateInjectionTokens(text);
   const limit = Math.max(0, catalog.profile.injection.maxTokens ?? 0);
-  const overLimit = limit > 0 && tokens > limit;
   return {
     text,
     tokens,
     limit,
     blocked: false,
-    overLimit,
-    warning: overLimit || tokens > (limit > 0 ? limit * 0.8 : STATUS_SIZE_WARNING_TOKENS)
+    overLimit: false,
+    warning: false
   };
 }
 function renderStatusInjection(catalog, state, template2 = catalog.profile.injection.template) {
@@ -40798,7 +40791,6 @@ var statusAutomation = new StatusAutomation();
 // src/extension/status/status-coordinator.ts
 init_task_request();
 var TERMINAL_STATES3 = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled", "ambiguous"]);
-var RECOMMENDED_STATUS_MAX_TOKENS = 1e4;
 function tidyUndoKey(chatId, namespaceId) {
   return `status-tidy-undo:${chatId}:${namespaceId}`;
 }
@@ -41112,16 +41104,9 @@ var StatusCoordinator = class {
       }
       const current = await this.generationState(state, generationType);
       if (!isCurrent()) return;
-      let oversized = null;
       await this.worldbook.writeInjection(state, (catalog) => {
-        const plan = planStatusInjection(catalog, current);
-        if (plan.limit > 0 && plan.tokens > plan.limit) oversized = plan;
-        return plan.text;
+        return planStatusInjection(catalog, current).text;
       }, isCurrent);
-      const warned = oversized;
-      if (warned && isCurrent()) {
-        toastr.warning(`\u5F53\u524D\u72B6\u6001\u7EA6 ${warned.tokens} Token\uFF0C\u5DF2\u8D85\u8FC7\u63D0\u793A\u4E0A\u9650 ${warned.limit}\uFF08\u672C\u6B21\u4ECD\u6B63\u5E38\u6CE8\u5165\uFF0C\u5EFA\u8BAE\u5728\u201C\u72B6\u6001\u8BB0\u5FC6 \u2192 \u5F53\u524D\u201D\u6574\u7406\u72B6\u6001\uFF09\u3002`, "Echoes \u72B6\u6001\u504F\u5927");
-      }
     } catch (error62) {
       if (isCurrent()) throw error62;
     }
@@ -41302,15 +41287,13 @@ ${renderStatusYaml(before)}
     if (!proposal.changes.length) return Promise.reject(new Error("\u6CA1\u6709\u9700\u8981\u6E05\u7406\u7684\u5185\u5BB9\u3002"));
     return this.saveWithUndo(proposal);
   }
-  /** Limits the top-level categories to the initial state and caps the injected size. */
+  /** Limits the top-level categories to the initial state. */
   async applyRecommendedSettings(state) {
     const keys = Object.keys(state.catalog.profile.initialState);
     if (!keys.length) throw new Error("\u521D\u59CB\u72B6\u6001\u6CA1\u6709\u9876\u5C42\u5206\u7C7B\uFF0C\u65E0\u6CD5\u9650\u5236\u3002");
-    const injection = state.catalog.profile.injection;
     await this.worldbook.saveConfiguration(state.worldbookName, { profile: {
       ...state.catalog.profile,
       validation: { ...state.catalog.profile.validation, topLevelKeys: keys },
-      injection: { ...injection, maxTokens: injection.maxTokens ? injection.maxTokens : RECOMMENDED_STATUS_MAX_TOKENS },
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     } });
   }
@@ -42064,8 +42047,6 @@ var RecallCoordinator = class {
   previewJobId = null;
   lastTraces = /* @__PURE__ */ new Map();
   traces = [];
-  /** Chats already warned this session that always-on content exceeds the budget. */
-  alwaysOnWarned = /* @__PURE__ */ new Set();
   lastInjection = null;
   injectionOwners = /* @__PURE__ */ new Map();
   unwatch;
@@ -42890,15 +42871,6 @@ ${renderSummaryBody(slice)}`).join("\n\n");
       } else {
         injectionBudget.injectedTokens = actualEstimate;
         injectionBudget.overflow = Boolean(injectionBudget.limit && actualEstimate > injectionBudget.limit);
-        if (options.inject && injectionBudget.overflow) {
-          toastr.warning("\u8BB0\u5FC6\u6CE8\u5165\u8D85\u51FA\u9884\u7B97\uFF1B\u6309\u5F53\u524D\u7B56\u7565\u4FDD\u7559\u72B6\u6001\u3001\u6279\u6B21\u603B\u7ED3\u3001\u8FD1\u671F\u4E0E\u6EDE\u7559\u5185\u5BB9\uFF0C\u666E\u901A\u53EC\u56DE\u5DF2\u6309\u9884\u7B97\u7B5B\u9009\u3002", "Echoes");
-        }
-        const alwaysOn = injectionBudget.alwaysOnTokens ?? 0;
-        const alwaysOnLimit = injectionBudget.alwaysOnLimit ?? 0;
-        if (options.inject && alwaysOnLimit && alwaysOn > alwaysOnLimit && !this.alwaysOnWarned.has(options.current.catalog.chatId)) {
-          this.alwaysOnWarned.add(options.current.catalog.chatId);
-          toastr.warning(`\u5E38\u9A7B\u5185\u5BB9\uFF08\u72B6\u6001\u4E0E\u6279\u6B21/\u9636\u6BB5\u603B\u7ED3\uFF09\u7EA6 ${alwaysOn} Token\uFF0C\u8D85\u8FC7${injectionBudget.limit ? "\u6CE8\u5165\u9884\u7B97" : "\u5EFA\u8BAE\u4E0A\u9650"} ${alwaysOnLimit}\u3002\u5E38\u9A7B\u5185\u5BB9\u4E0D\u4F1A\u88AB\u88C1\u526A\uFF1B\u53EF\u5728\u201C\u603B\u7ED3\u8BB0\u5F55\u201D\u4E2D\u5408\u5E76\u9636\u6BB5\u603B\u7ED3\uFF0C\u6216\u5728\u201C\u72B6\u6001\u201D\u9875\u6574\u7406\u72B6\u6001\u3002`, "Echoes");
-        }
       }
       await options.assertFresh?.();
       guard();
@@ -44363,14 +44335,10 @@ function traceView(trace) {
         "ec-row",
         badge(`\u9884\u7B97 ${budget.limit || "\u4E0D\u9650"}`),
         badge(`\u5019\u9009\u5408\u8BA1 ${budget.requestedTokens}`),
-        badge(`\u672C\u8F6E\u6CE8\u5165 ${budget.injectedTokens}`, budget.overflow ? "warning" : "neutral"),
+        badge(`\u672C\u8F6E\u6CE8\u5165 ${budget.injectedTokens}`),
         budget.blocked ? badge("\u5DF2\u4E2D\u6B62\u751F\u6210", "danger") : null,
-        budget.alwaysOnTokens !== void 0 ? badge(
-          `\u5E38\u9A7B ${budget.alwaysOnTokens} / ${budget.alwaysOnLimit}`,
-          budget.alwaysOnLimit && budget.alwaysOnTokens > budget.alwaysOnLimit ? "warning" : "neutral"
-        ) : null
+        budget.alwaysOnTokens !== void 0 ? badge(`\u5E38\u9A7B ${budget.alwaysOnTokens}`) : null
       ),
-      budget.alwaysOnLimit && (budget.alwaysOnTokens ?? 0) > budget.alwaysOnLimit ? callout("warning", "\u5E38\u9A7B\u5185\u5BB9\uFF08\u72B6\u6001\u4E0E\u6279\u6B21/\u9636\u6BB5\u603B\u7ED3\uFF09\u8D85\u8FC7\u9884\u7B97\u6216\u5EFA\u8BAE\u4E0A\u9650\uFF0C\u4E14\u4E0D\u4F1A\u88AB\u88C1\u526A\u3002\u53EF\u5408\u5E76\u9636\u6BB5\u603B\u7ED3\u3001\u6574\u7406\u72B6\u6001\uFF0C\u6216\u8C03\u5C0F\u6279\u6B21\u603B\u7ED3\u5B57\u6570\u3002") : null,
       table([
         { label: "\u7C7B\u522B", cell: (item) => CATEGORY[item.category] },
         { label: "\u7B5B\u9009\u524D", cell: (item) => String(item.requestedTokens) },
@@ -45092,10 +45060,10 @@ async function entriesPage(ctx) {
     return item;
   }), button("\u7BA1\u7406\u8868", () => ctx.navigate("structured/tables"), { variant: "ghost", small: true, icon: "table-columns" }));
   const maxCharacters = getSettings().structuredFieldMaxCharacters;
-  const statusMatches = (row, type) => ui.status === "all" || (ui.status === "overlong" ? overLongFields(row, type, maxCharacters).length > 0 : row.status === ui.status);
+  const statusMatches = (row) => ui.status === "all" || row.status === ui.status;
   const drawList = () => keepSearchFocus(host, () => {
     const type = state.catalog.types.find((item) => item.id === ui.typeId);
-    const rows = state.rows.filter((row) => row.typeId === type.id && statusMatches(row, type) && matches(row));
+    const rows = state.rows.filter((row) => row.typeId === type.id && statusMatches(row) && matches(row));
     const live = new Set(state.rows.filter((row) => row.typeId === type.id).map((row) => row.id));
     for (const id of ui.selected) if (!live.has(id)) ui.selected.delete(id);
     const page = paginate(rows, ui);
@@ -45124,7 +45092,7 @@ async function entriesPage(ctx) {
           title: `\u7CBE\u7B80\u9009\u4E2D\u7684 ${targets.length} \u6761\u6761\u76EE\uFF1F`,
           cost: true,
           confirmLabel: "\u5F00\u59CB",
-          message: `\u901A\u8FC7\u201C\u8D44\u6599\u6E05\u6D17\u201D\u8C03\u7528\u4E00\u6B21\u63D0\u53D6\u7AEF\u70B9\uFF0C\u628A\u8D85\u957F\u5B57\u6BB5\u6539\u5199\u5230\u7EA6 ${maxCharacters} \u5B57\u4EE5\u5185\u3002\u7ED3\u679C\u8FDB\u5165\u5F85\u5BA1\u6838\u533A\uFF0C\u786E\u8BA4\u540E\u624D\u5199\u5165\u3002`
+          message: `\u901A\u8FC7\u201C\u8D44\u6599\u6E05\u6D17\u201D\u8C03\u7528\u4E00\u6B21\u63D0\u53D6\u7AEF\u70B9\uFF0C\u5C06\u957F\u6587\u672C\u5B57\u6BB5\u7CBE\u7B80\u5230\u7EA6 ${maxCharacters} \u5B57\u4EE5\u5185\u3002\u7ED3\u679C\u8FDB\u5165\u5F85\u5BA1\u6838\u533A\uFF0C\u786E\u8BA4\u540E\u624D\u5199\u5165\u3002`
         })) return;
         await ctx.run("\u7CBE\u7B80\u7ED3\u6784\u5316\u6761\u76EE", () => extractionCoordinator.runCleaning({
           startFloor: start,
@@ -45154,13 +45122,7 @@ async function entriesPage(ctx) {
           }, "\u641C\u7D22\u540D\u79F0\u3001\u522B\u540D\u6216\u5185\u5BB9", ctx.signal),
           selectControl(
             "\u6FC0\u6D3B\u65B9\u5F0F",
-            [
-              ["all", "\u5168\u90E8\u6FC0\u6D3B\u65B9\u5F0F"],
-              ["keyword", "\u5173\u952E\u8BCD"],
-              ["vectorized", "\u5411\u91CF"],
-              ["permanent", "\u5E38\u9A7B"],
-              ...maxCharacters > 0 ? [["overlong", "\u8D85\u957F\u6761\u76EE"]] : []
-            ],
+            [["all", "\u5168\u90E8\u6FC0\u6D3B\u65B9\u5F0F"], ["keyword", "\u5173\u952E\u8BCD"], ["vectorized", "\u5411\u91CF"], ["permanent", "\u5E38\u9A7B"]],
             ui.status,
             (value) => {
               ui.status = value;
@@ -45192,7 +45154,7 @@ async function entriesPage(ctx) {
           }),
           title: row.dataName,
           meta: first ? preview(displayValue(row.values[first.id]), 60) : "\u672A\u586B\u5199\u5B57\u6BB5",
-          trailing: h("span", "ec-row", overLongFields(row, type, maxCharacters).length ? badge("\u8D85\u957F", "warning") : null, stateBadge(row.status)),
+          trailing: stateBadge(row.status),
           onOpen: () => showRow(ctx, pane, state.catalog.types, type, row)
         };
       }), ui.query || ui.status !== "all" ? "\u6CA1\u6709\u5339\u914D\u7684\u6761\u76EE" : "\u8FD9\u5F20\u8868\u8FD8\u6CA1\u6709\u6761\u76EE"),
@@ -46501,13 +46463,13 @@ async function structuredSettingsPage(ctx) {
     },
     {
       key: "fieldMax",
-      label: "\u5B57\u6BB5\u5EFA\u8BAE\u5B57\u6570\u4E0A\u9650",
+      label: "\u7CBE\u7B80\u76EE\u6807\u5B57\u6570",
       type: "number",
       min: 0,
       max: 1e5,
       value: settings.structuredFieldMaxCharacters,
       required: true,
-      hint: "\u8D85\u8FC7\u7684\u5B57\u6BB5\u5728\u6761\u76EE\u5217\u8868\u4E2D\u6807\u4E3A\u201C\u8D85\u957F\u201D\uFF0C\u53EF\u7B5B\u9009\u540E\u6279\u91CF\u7CBE\u7B80\uFF1B\u4E0D\u4F1A\u622A\u65AD\u30020 \u8868\u793A\u4E0D\u68C0\u67E5"
+      hint: "\u624B\u52A8\u70B9\u51FB\u201C\u7CBE\u7B80\u6240\u9009\u201D\u65F6\u4F5C\u4E3A\u53C2\u8003\u76EE\u6807\u5B57\u6570\uFF0C\u4E0D\u4F1A\u5728\u5217\u8868\u6807\u8BB0\u8D85\u957F\u6216\u622A\u65AD\u6B63\u6587\uFF1B0 \u8868\u793A\u5173\u95ED\u6279\u91CF\u7CBE\u7B80\u5165\u53E3"
     }
   ]);
   const context = form([
@@ -46672,7 +46634,6 @@ var BATCH_ACTIONS = [
 
 // src/extension/ui/pages/summary/overview-dialogs.ts
 init_batch_overview();
-init_settings();
 function overviewLabel(overview, running2 = true) {
   if (!overview) return ["\u6279\u6B21\u603B\u7ED3\u672A\u751F\u6210", "neutral"];
   if (overview.content.trim() && !batchOverviewHasCurrentSource(overview)) return ["\u6279\u6B21\u603B\u7ED3\u5DF2\u6682\u505C\u6CE8\u5165", "warning"];
@@ -46701,7 +46662,6 @@ function openBatchOverview(ctx, state, batch) {
     overview?.state === "pending" && !ctx.summary.isRunning() ? callout("warning", "\u4E0A\u6B21\u751F\u6210\u5728\u5B8C\u6210\u524D\u4E2D\u65AD\uFF08\u4F8B\u5982\u5237\u65B0\u9875\u9762\u6216\u65AD\u7F51\uFF09\u3002\u4E0B\u4E00\u6B21\u81EA\u52A8\u603B\u7ED3\u4F1A\u5148\u8865\u9F50\u5B83\uFF1B\u4E5F\u53EF\u4EE5\u70B9\u51FB\u201C\u91CD\u65B0\u751F\u6210\u201D\u3002") : null,
     stale ? callout("warning", "\u8BE5\u6279\u6B21\u5BF9\u5E94\u7684\u539F\u6D88\u606F\u5728\u603B\u7ED3\u540E\u6709\u7F16\u8F91\u53D8\u52A8\uFF1B\u65E7\u6B63\u6587\u4ECD\u6B63\u5E38\u751F\u6548\uFF0C\u53EF\u624B\u52A8\u7F16\u8F91\u3001\u786E\u8BA4\u6765\u6E90\u6709\u6548\u6216\u6309\u9700\u91CD\u5EFA\u6279\u6B21\u3002") : null,
     overview?.content && overview.state !== "ready" ? callout("info", "\u5F53\u524D\u663E\u793A\u7684\u662F\u4E0A\u4E00\u6B21\u6210\u529F\u751F\u6210\u7684\u6B63\u6587\u3002") : null,
-    overview && batchOverviewTooLong(overview.content, getSettings().summary.batchOverviewMaxCharacters) ? callout("warning", `\u6B63\u6587 ${overview.content.trim().length} \u5B57\uFF0C\u8D85\u8FC7\u5EFA\u8BAE\u7684 ${getSettings().summary.batchOverviewMaxCharacters} \u5B57\u3002\u53EF\u4EE5\u91CD\u65B0\u751F\u6210\u6216\u624B\u52A8\u7CBE\u7B80\uFF1B\u8D85\u957F\u4E0D\u4F1A\u88AB\u622A\u65AD\u3002`) : null,
     overview?.content ? h("div", "ec-prose", overview.content) : empty("\u8FD8\u6CA1\u6709\u6279\u6B21\u603B\u7ED3\u6B63\u6587\u3002")
   ], { size: "large", onClose: () => {
     if (changed && !ctx.signal.aborted) void ctx.refresh();
@@ -46777,10 +46737,6 @@ function bulkOverviews(ctx, state, slices) {
     if (!ctx.signal.aborted) void ctx.refresh();
   } });
 }
-
-// src/extension/ui/pages/summary/records.ts
-init_batch_overview();
-init_settings();
 
 // src/extension/ui/pages/summary/slice-detail.ts
 init_continuity();
@@ -47031,8 +46987,6 @@ async function summaryRecordsPage(ctx) {
   const { compare: compare3 } = createBatchOrder(indexedChatMessages().map((entry) => entry.message));
   const groups = [...byBatch.values()].sort((a, b) => compare3(a[0].batch, b[0].batch) || a[0].batch.batchNumber - b[0].batch.batchNumber || a[0].batch.id.localeCompare(b[0].batch.id));
   const overviews = new Map(state.batchOverviews?.map((item) => [item.batch.id, item]));
-  const maxCharacters = getSettings().summary.batchOverviewMaxCharacters;
-  const overlong = (batchId) => batchOverviewTooLong(overviews.get(batchId)?.content ?? "", maxCharacters);
   const pane = drawer("\u5207\u7247\u8BE6\u60C5");
   pane.onChange((key2) => {
     ui.open = key2;
@@ -47079,7 +47033,6 @@ async function summaryRecordsPage(ctx) {
       ),
       batch.state === "stale" ? badge("\u6E90\u6D88\u606F\u5DF2\u53D8\u5316", "warning") : null,
       overview,
-      overlong(batch.id) ? badge("\u8D85\u957F", "warning") : null,
       menu(`\u6279\u6B21 ${batch.batchNumber} \u7684\u64CD\u4F5C`, [
         { label: "\u6279\u6B21\u603B\u7ED3", icon: "file-lines", onSelect: () => openBatchOverview(ctx, state, batch) },
         batch.state === "stale" ? { label: "\u786E\u8BA4\u6765\u6E90\u4ECD\u6709\u6548", icon: "check", onSelect: () => act("acknowledge", all) } : null,
@@ -47874,7 +47827,7 @@ async function summarySettingsPage(ctx) {
       max: 2e4,
       value: settings.summary.batchOverviewMaxCharacters,
       required: true,
-      hint: "\u5199\u8FDB\u63D0\u793A\u8BCD\u7684\u7BC7\u5E45\u8981\u6C42\u3002\u8D85\u51FA\u7684\u6279\u6B21\u603B\u7ED3\u4E0D\u4F1A\u88AB\u622A\u65AD\uFF0C\u53EA\u5728\u5217\u8868\u4E2D\u6807\u8BB0\u201C\u8D85\u957F\u201D"
+      hint: "\u5199\u8FDB\u63D0\u793A\u8BCD\u7684\u7BC7\u5E45\u5EFA\u8BAE\uFF0C\u4E0D\u4F1A\u622A\u65AD\u6216\u6807\u8BB0\u8D85\u957F"
     },
     {
       key: "stageThreshold",
@@ -48085,21 +48038,12 @@ async function statusCurrentPage(ctx) {
   };
   const sizes = categorySizes(value);
   const validation = state.catalog.profile.validation;
-  const needsRecommended = !validation.topLevelKeys?.length || !state.catalog.profile.injection.maxTokens;
+  const needsRecommended = !validation.topLevelKeys?.length;
   const recommended = needsRecommended ? callout(
     "info",
-    `\u5EFA\u8BAE\u5F00\u542F\u63A8\u8350\u8BBE\u7F6E\uFF1A\u53EA\u5141\u8BB8\u521D\u59CB\u72B6\u6001\u4E2D\u7684\u9876\u5C42\u5206\u7C7B\uFF0C\u72B6\u6001\u6CE8\u5165\u4E0A\u9650 ${RECOMMENDED_STATUS_MAX_TOKENS} Token\u3002\u5DF2\u6709\u7684\u5206\u7C7B\u548C\u66F4\u9AD8\u7684\u4E0A\u9650\u4E0D\u53D7\u5F71\u54CD\u3002`,
+    "\u5EFA\u8BAE\u5F00\u542F\u63A8\u8350\u8BBE\u7F6E\uFF1A\u53EA\u5141\u8BB8\u521D\u59CB\u72B6\u6001\u4E2D\u7684\u9876\u5C42\u5206\u7C7B\uFF0C\u907F\u514D\u6A21\u578B\u968F\u610F\u65B0\u589E\u65E0\u5173\u5206\u7C7B\u3002",
     button("\u5E94\u7528\u63A8\u8350\u8BBE\u7F6E", async () => {
       ctx.guard();
-      const tokens = planStatusInjection({ ...state.catalog, profile: {
-        ...state.catalog.profile,
-        injection: { ...state.catalog.profile.injection, maxTokens: state.catalog.profile.injection.maxTokens || RECOMMENDED_STATUS_MAX_TOKENS }
-      } }, value);
-      if (tokens.overLimit && !await confirmAction({
-        title: "\u5F53\u524D\u72B6\u6001\u8D85\u8FC7\u63A8\u8350\u4E0A\u9650",
-        confirmLabel: "\u4ECD\u7136\u5E94\u7528",
-        message: `\u5F53\u524D\u72B6\u6001\u7EA6 ${tokens.tokens} Token\uFF0C\u8D85\u8FC7\u5EFA\u8BAE\u4E0A\u9650 ${tokens.limit} Token\u3002\u5E94\u7528\u540E\u4ECD\u4F1A\u6B63\u5E38\u6CE8\u5165\u5E76\u663E\u793A\u504F\u5927\u63D0\u9192\uFF0C\u5EFA\u8BAE\u5148\u201C\u672C\u5730\u6E05\u7406\u201D\u6216\u201C\u6574\u7406\u72B6\u6001\u201D\u3002`
-      })) return;
       await statusCoordinator.applyRecommendedSettings(await statusCoordinator.load());
       toast("\u5DF2\u5E94\u7528\u63A8\u8350\u8BBE\u7F6E\u3002", "success");
       await ctx.refresh();
@@ -48144,12 +48088,7 @@ async function statusCurrentPage(ctx) {
       description: "\u72B6\u6001\u6BCF\u6B21\u751F\u6210\u90FD\u4F1A\u5B8C\u6574\u6CE8\u5165\u4E3B\u6A21\u578B\uFF0C\u4E5F\u4F1A\u968F\u6BCF\u6B21\u72B6\u6001\u66F4\u65B0\u53D1\u9001\u3002Token \u4E3A\u672C\u5730\u7C97\u4F30\u3002",
       actions: [localCleanupBtn, tidyBtn]
     },
-    stats([["\u6CE8\u5165\u4F30\u7B97", `${plan.tokens} Token`], ["\u6CE8\u5165\u4E0A\u9650", plan.limit ? `${plan.limit} Token` : "\u4E0D\u9650"]]),
-    plan.overLimit ? callout(
-      "warning",
-      `\u72B6\u6001\u7EA6 ${plan.tokens} Token\uFF0C\u8D85\u8FC7\u5EFA\u8BAE\u4E0A\u9650 ${plan.limit} Token\uFF08\u4ECD\u4F1A\u6B63\u5E38\u6CE8\u5165\uFF0C\u4E0D\u4F1A\u622A\u77ED\uFF09\u3002\u5EFA\u8BAE\u6574\u7406\u72B6\u6001\u6216\u8C03\u9AD8\u4E0A\u9650\u3002`,
-      button("\u8C03\u6574\u4E0A\u9650", () => ctx.navigate("recall/injection"), { variant: "ghost", small: true, icon: "arrow-right" })
-    ) : plan.warning ? callout("warning", "\u72B6\u6001\u504F\u5927\uFF0C\u5EFA\u8BAE\u6574\u7406\u3002") : null,
+    stats([["\u6CE8\u5165\u4F30\u7B97", `${plan.tokens} Token`]]),
     recommended,
     sizes.length ? lazy2("\u5404\u9876\u5C42\u5206\u7C7B\u5927\u5C0F", () => kv(sizes.map(([key2, tokens]) => [key2, `${tokens} Token`]))) : null,
     undo ? callout(
@@ -49009,19 +48948,7 @@ async function recallInjectionPage(ctx) {
     ] }
   ]);
   const recallInjection = form(injectionSpecs(recall.injection));
-  const statusInjection = form([
-    ...injectionSpecs(status.catalog.profile.injection),
-    {
-      key: "maxTokens",
-      label: "\u72B6\u6001\u6CE8\u5165\u4E0A\u9650\uFF08\u4F30\u7B97 Token\uFF09",
-      type: "number",
-      min: 0,
-      max: 1e6,
-      value: status.catalog.profile.injection.maxTokens ?? 0,
-      required: true,
-      hint: "0 \u8868\u793A\u4E0D\u9650\u3002\u8D85\u8FC7\u65F6\u4ECD\u4F1A\u6B63\u5E38\u6CE8\u5165\u5E76\u63D0\u9192\u6574\u7406\uFF0C\u4E0D\u4F1A\u622A\u77ED\u6216\u4E22\u5F03\u72B6\u6001"
-    }
-  ]);
+  const statusInjection = form(injectionSpecs(status.catalog.profile.injection));
   return stack2(
     callout("info", "\u751F\u6210\u56DE\u590D\u524D\uFF0CEchoes \u4F1A\u628A\u4EE5\u4E0B\u5185\u5BB9\u6CE8\u5165\u4E3B\u6A21\u578B\uFF1A\u72B6\u6001\u8BB0\u5FC6\u3001\u5E38\u9A7B\u6279\u6B21\u603B\u7ED3\u3001\u8FD1\u671F\u603B\u7ED3\u3001\u53EC\u56DE\u7684\u5207\u7247\uFF0C\u4EE5\u53CA\u6FC0\u6D3B\u7684\u7ED3\u6784\u5316\u8868\u6761\u76EE\uFF08\u7ECF\u4E16\u754C\u4E66\u6CE8\u5165\uFF09\u3002"),
     formCard("\u6CE8\u5165\u9884\u7B97", budget, (values) => updateRecall((next) => {
@@ -49056,7 +48983,7 @@ async function recallInjectionPage(ctx) {
           order: values.order,
           template: values.template,
           maxWaitMs: values.maxWaitMs,
-          maxTokens: Number(values.maxTokens) || 0
+          maxTokens: fresh.catalog.profile.injection.maxTokens ?? 0
         },
         updatedAt: nowIso()
       } });
@@ -52836,17 +52763,14 @@ function installStatusFloatingButton(onUpdated, openTasks) {
     const current = statusCoordinator.current(state);
     const failed = (trace?.outcome === "failed" || trace?.outcome === "decision_required") && (!current || current.snapshot.updatedAt < trace.startedAt);
     const stale = !current || SillyTavern.getContext().chat.some((message, index) => index > current.messageIndex && message.is_user !== true && message.role !== "user" && Boolean(String(message.mes ?? message.message ?? "").trim()));
-    const plan = planStatusInjection(state.catalog, current?.snapshot.state ?? state.catalog.profile.initialState);
-    const size = plan.overLimit ? `\u72B6\u6001\u7EA6 ${plan.tokens} Token\uFF0C\u8D85\u8FC7\u5EFA\u8BAE\u4E0A\u9650 ${plan.limit}\uFF08\u4ECD\u4F1A\u6B63\u5E38\u6CE8\u5165\uFF09\uFF1B\u8BF7\u5728\u72B6\u6001\u9875\u6574\u7406` : plan.warning ? `\u72B6\u6001\u7EA6 ${plan.tokens} Token\uFF0C\u504F\u5927\uFF0C\u5EFA\u8BAE\u6574\u7406` : "";
-    root.dataset.state = activity.running ? "running" : failed ? "failed" : plan.overLimit ? "oversized" : stale ? "pending" : "ready";
-    root.dataset.size = plan.warning ? "large" : "normal";
-    label.textContent = activity.running ? "\u72B6\u6001\u66F4\u65B0\u4E2D" : failed ? "\u72B6\u6001\u66F4\u65B0\u5931\u8D25" : plan.overLimit ? "\u72B6\u6001\u504F\u5927" : stale ? "\u72B6\u6001\u5F85\u540C\u6B65" : "\u72B6\u6001\u8BB0\u5FC6";
-    glyph.className = "fa-solid " + (activity.running ? "fa-spinner fa-spin" : failed || plan.overLimit ? "fa-triangle-exclamation" : "fa-arrows-rotate");
+    root.dataset.state = activity.running ? "running" : failed ? "failed" : stale ? "pending" : "ready";
+    delete root.dataset.size;
+    label.textContent = activity.running ? "\u72B6\u6001\u66F4\u65B0\u4E2D" : failed ? "\u72B6\u6001\u66F4\u65B0\u5931\u8D25" : stale ? "\u72B6\u6001\u5F85\u540C\u6B65" : "\u72B6\u6001\u8BB0\u5FC6";
+    glyph.className = "fa-solid " + (activity.running ? "fa-spinner fa-spin" : failed ? "fa-triangle-exclamation" : "fa-arrows-rotate");
     button2.disabled = activity.running;
     button2.setAttribute("aria-busy", String(activity.running));
-    button2.title = (activity.running ? activity.message || "\u6B63\u5728\u66F4\u65B0\u72B6\u6001" : failed ? `${trace?.message ?? "\u72B6\u6001\u66F4\u65B0\u5931\u8D25"}
-\u70B9\u51FB\u91CD\u8BD5\u72B6\u6001\u540C\u6B65` : "\u70B9\u51FB\u624B\u52A8\u540C\u6B65\u72B6\u6001\uFF1B\u53EF\u62D6\u52A8\u8C03\u6574\u4F4D\u7F6E") + (size ? `
-${size}` : "");
+    button2.title = activity.running ? activity.message || "\u6B63\u5728\u66F4\u65B0\u72B6\u6001" : failed ? `${trace?.message ?? "\u72B6\u6001\u66F4\u65B0\u5931\u8D25"}
+\u70B9\u51FB\u91CD\u8BD5\u72B6\u6001\u540C\u6B65` : "\u70B9\u51FB\u624B\u52A8\u540C\u6B65\u72B6\u6001\uFF1B\u53EF\u62D6\u52A8\u8C03\u6574\u4F4D\u7F6E";
     button2.setAttribute("aria-label", `${label.textContent}\u3002${button2.title}`);
     const records2 = taskHealth.records(chatId ?? "");
     health.hidden = records2.length === 0;
