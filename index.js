@@ -24517,7 +24517,7 @@ var init_client = __esm({
 
 // src/shared/build-info.ts
 init_domain();
-var ECHOES_BUILD_INFO = { appVersion: "4.3.3", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
+var ECHOES_BUILD_INFO = { appVersion: "4.3.4", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
 
 // src/extension/summary/summary-coordinator.ts
 init_summary_prompts();
@@ -43241,6 +43241,33 @@ var DiscussionCoordinator = class {
     if (!previous) throw new Error("\u5F53\u524D\u804A\u5929\u4E2D\u627E\u4E0D\u5230\u8FD9\u6761\u8BA8\u8BBA\u8BB0\u5F55\u3002");
     return this.startTurn(chatId, previous.prompt, previous);
   }
+  editMessage(runId, role2, content) {
+    const chatId = this.readyChat();
+    const run = this.history(chatId).find((item) => item.id === runId);
+    if (!run) throw new Error("\u5F53\u524D\u804A\u5929\u4E2D\u627E\u4E0D\u5230\u8FD9\u6761\u8BA8\u8BBA\u8BB0\u5F55\u3002");
+    if (run.status === "preparing" || run.status === "generating") {
+      throw new Error("\u8BF7\u5148\u7B49\u5F85\u6216\u505C\u6B62\u6B63\u5728\u8FDB\u884C\u7684\u5267\u60C5\u8BA8\u8BBA\u3002");
+    }
+    if (run.status === "decision_required") {
+      throw new Error("\u8BF7\u5148\u5904\u7406\u6216\u653E\u5F03\u8FD9\u6761\u5F85\u786E\u8BA4\u7684\u8BA8\u8BBA\u8BB0\u5F55\uFF0C\u518D\u8FDB\u884C\u7F16\u8F91\u3002");
+    }
+    if (!content.trim()) {
+      throw new Error(role2 === "user" ? "\u7528\u6237\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A\u3002" : "AI \u56DE\u590D\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A\u3002");
+    }
+    if (role2 === "user" && content.length > 1e5) {
+      throw new Error("\u8BA8\u8BBA\u5185\u5BB9\u8D85\u8FC7 100000 \u5B57\u7B26\u3002");
+    }
+    if (role2 === "user") {
+      run.prompt = content;
+    } else {
+      run.text = content;
+      if (run.status === "failed" || run.status === "cancelled") {
+        run.status = "completed";
+      }
+      run.message = "\u5DF2\u624B\u52A8\u7F16\u8F91";
+    }
+    this.emit();
+  }
   async startTurn(chatId, prompt, previous) {
     if (!prompt.trim()) throw new Error("\u8BF7\u8F93\u5165\u672C\u6B21\u5267\u60C5\u8BA8\u8BBA\u5185\u5BB9\u3002");
     if (prompt.length > 1e5) throw new Error("\u8BA8\u8BBA\u5185\u5BB9\u8D85\u8FC7 100000 \u5B57\u7B26\u3002");
@@ -49418,6 +49445,35 @@ var STATUS = {
 function isRegenerable(run) {
   return run.status === "completed" || run.status === "failed" || run.status === "cancelled";
 }
+function createMessageEditor(role2, handlers) {
+  const textarea = h("textarea", "ec-textarea ec-discussion-editor-input");
+  textarea.rows = role2 === "user" ? 4 : 6;
+  if (role2 === "user") textarea.maxLength = 1e5;
+  textarea.setAttribute("aria-label", role2 === "user" ? "\u7F16\u8F91\u7528\u6237\u6D88\u606F" : "\u7F16\u8F91 AI \u56DE\u590D");
+  const cancel = button("\u53D6\u6D88", handlers.onCancel, { variant: "ghost", small: true });
+  const save = button("\u4FDD\u5B58", handlers.onSave, { variant: "primary", small: true, icon: "check" });
+  const saveAndRegenerate = handlers.onSaveAndRegenerate ? button("\u4FDD\u5B58\u5E76\u91CD\u65B0\u751F\u6210", handlers.onSaveAndRegenerate, { variant: "secondary", small: true, icon: "rotate" }) : void 0;
+  textarea.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      handlers.onCancel();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      if (!save.disabled) save.click();
+    }
+  });
+  const root = h(
+    "div",
+    "ec-discussion-editor",
+    textarea,
+    h("div", "ec-row ec-discussion-editor-actions", cancel, saveAndRegenerate ?? null, save)
+  );
+  root.hidden = true;
+  return { root, textarea, save, saveAndRegenerate };
+}
 function discussionPage(ctx) {
   const workflow = getSettings().generationWorkflows.discussion;
   const group = getSettings().generationGroups.find((item) => item.id === workflow.groupId);
@@ -49506,6 +49562,60 @@ function discussionPage(ctx) {
   };
   const views = /* @__PURE__ */ new Map();
   let markdownTimer;
+  const openEditor = (runId, role2) => {
+    ctx.guard();
+    const current = findRun(runId);
+    const view = views.get(runId);
+    if (!current || !view || !isRegenerable(current) || discussionCoordinator.running) return;
+    const editor = role2 === "user" ? view.userEditor : view.replyEditor;
+    editor.textarea.value = role2 === "user" ? current.prompt : current.text;
+    view.editing[role2] = true;
+    render();
+    editor.textarea.focus();
+    const end = editor.textarea.value.length;
+    editor.textarea.setSelectionRange(end, end);
+  };
+  const closeEditor = (runId, role2) => {
+    const view = views.get(runId);
+    if (!view || !view.editing[role2]) return;
+    view.editing[role2] = false;
+    render();
+  };
+  const saveEditedMessage = (runId, role2) => {
+    ctx.guard();
+    const view = views.get(runId);
+    if (!view) return;
+    const editor = role2 === "user" ? view.userEditor : view.replyEditor;
+    discussionCoordinator.editMessage(runId, role2, editor.textarea.value);
+    view.editing[role2] = false;
+    render();
+    toast("\u5DF2\u4FDD\u5B58\u4FEE\u6539", "success");
+  };
+  const saveAndRegeneratePrompt = async (runId) => {
+    ctx.guard();
+    const view = views.get(runId);
+    if (!view) return;
+    const nextPrompt = view.userEditor.textarea.value;
+    if (!nextPrompt.trim()) throw new Error("\u7528\u6237\u6D88\u606F\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A\u3002");
+    if (nextPrompt.length > 1e5) throw new Error("\u8BA8\u8BBA\u5185\u5BB9\u8D85\u8FC7 100000 \u5B57\u7B26\u3002");
+    const target = regenerationTarget(runId);
+    if (!target) return;
+    const { laterTurns } = target;
+    if (laterTurns > 0 && !await confirmAction({
+      title: "\u4FDD\u5B58\u5E76\u91CD\u65B0\u751F\u6210\u56DE\u590D\uFF1F",
+      confirmLabel: "\u4FDD\u5B58\u5E76\u91CD\u65B0\u751F\u6210",
+      message: `\u5C06\u4FDD\u5B58\u4FEE\u6539\u540E\u7684\u7528\u6237\u6D88\u606F\uFF0C\u5E76\u4EC5\u5728\u91CD\u65B0\u751F\u6210\u6210\u529F\u540E\u79FB\u9664\u5176\u540E\u7684 ${laterTurns} \u8F6E\u95EE\u7B54\u3002`
+    })) return;
+    ctx.guard();
+    const current = regenerationTarget(runId);
+    if (!current || current.run !== target.run || current.laterTurns !== laterTurns) {
+      throw new Error("\u8BA8\u8BBA\u8BB0\u5F55\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4\u3002");
+    }
+    discussionCoordinator.editMessage(runId, "user", nextPrompt);
+    view.editing.user = false;
+    render();
+    await discussionCoordinator.regenerate(runId);
+  };
   const render = () => {
     if (ctx.signal.aborted) return;
     const running2 = discussionCoordinator.running;
@@ -49533,11 +49643,28 @@ function discussionPage(ctx) {
         const text = h("div", "ec-prose ec-discussion-text");
         const message = h("p", "ec-muted");
         message.setAttribute("role", "status");
+        const userCopy = iconButton("\u590D\u5236\u7528\u6237\u6D88\u606F", "copy", async () => {
+          const current = findRun(runId);
+          if (!current) return;
+          await copyText(current.prompt);
+          toast("\u5DF2\u590D\u5236", "success");
+        });
+        const userEdit = iconButton("\u7F16\u8F91\u7528\u6237\u6D88\u606F", "pen", () => openEditor(runId, "user"));
+        const userEditor = createMessageEditor("user", {
+          onSave: () => saveEditedMessage(runId, "user"),
+          onSaveAndRegenerate: () => saveAndRegeneratePrompt(runId),
+          onCancel: () => closeEditor(runId, "user")
+        });
         const copy = iconButton("\u590D\u5236\u56DE\u590D", "copy", async () => {
           const current = findRun(runId);
           if (!current) return;
           await copyText(current.text);
           toast("\u5DF2\u590D\u5236", "success");
+        });
+        const replyEdit = iconButton("\u7F16\u8F91\u56DE\u590D", "pen", () => openEditor(runId, "assistant"));
+        const replyEditor = createMessageEditor("assistant", {
+          onSave: () => saveEditedMessage(runId, "assistant"),
+          onCancel: () => closeEditor(runId, "assistant")
         });
         const regenerateButton = iconButton("\u91CD\u65B0\u751F\u6210", "rotate", () => {
           void regenerate(runId).catch(reportError);
@@ -49555,37 +49682,54 @@ function discussionPage(ctx) {
         }, { small: true, variant: "ghost" });
         const decisionActions = h("div", "ec-row", resume, discard);
         const attempts2 = h("div");
-        const root = h(
-          "article",
-          "ec-discussion-item",
-          h("div", "ec-discussion-user", h("strong", "ec-discussion-author", "\u4F60"), prompt),
+        const userBox = h(
+          "div",
+          "ec-discussion-user",
           h(
-            "div",
-            "ec-discussion-reply",
-            h(
-              "header",
-              "ec-row",
-              h("strong", "ec-discussion-author", "AI \u56DE\u590D"),
-              state,
-              meta3,
-              h("span", "ec-grow"),
-              time3,
-              h("div", "ec-row", copy, regenerateButton)
-            ),
-            message,
-            text,
-            attempts2,
-            decisionActions
-          )
+            "header",
+            "ec-row ec-discussion-user-head",
+            h("strong", "ec-discussion-author", "\u4F60"),
+            h("span", "ec-grow"),
+            h("div", "ec-row", userCopy, userEdit)
+          ),
+          prompt,
+          userEditor.root
         );
+        const replyBox = h(
+          "div",
+          "ec-discussion-reply",
+          h(
+            "header",
+            "ec-row",
+            h("strong", "ec-discussion-author", "AI \u56DE\u590D"),
+            state,
+            meta3,
+            h("span", "ec-grow"),
+            time3,
+            h("div", "ec-row", copy, replyEdit, regenerateButton)
+          ),
+          message,
+          text,
+          replyEditor.root,
+          attempts2,
+          decisionActions
+        );
+        const root = h("article", "ec-discussion-item", userBox, replyBox);
         view = {
           root,
+          userBox,
+          replyBox,
           prompt,
           state,
           meta: meta3,
           time: time3,
           text,
           message,
+          userEdit,
+          replyEdit,
+          userEditor,
+          replyEditor,
+          editing: { user: false, assistant: false },
           regenerate: regenerateButton,
           resume,
           discard,
@@ -49617,7 +49761,25 @@ function discussionPage(ctx) {
           void renderMarkdown(view.text, run.text);
         }
       }
-      view.regenerate.hidden = !isRegenerable(run);
+      const editable = isRegenerable(run);
+      if (!editable) {
+        view.editing.user = false;
+        view.editing.assistant = false;
+      }
+      view.userBox.classList.toggle("is-editing", view.editing.user);
+      view.prompt.hidden = view.editing.user;
+      view.userEditor.root.hidden = !view.editing.user;
+      view.userEdit.hidden = !editable || view.editing.user;
+      view.userEdit.disabled = blocked2;
+      view.userEditor.save.disabled = blocked2;
+      if (view.userEditor.saveAndRegenerate) view.userEditor.saveAndRegenerate.disabled = blocked2;
+      view.replyBox.classList.toggle("is-editing", view.editing.assistant);
+      view.text.hidden = view.editing.assistant;
+      view.replyEditor.root.hidden = !view.editing.assistant;
+      view.replyEdit.hidden = !editable || view.editing.assistant;
+      view.replyEdit.disabled = blocked2;
+      view.replyEditor.save.disabled = blocked2;
+      view.regenerate.hidden = !editable;
       view.regenerate.disabled = blocked2;
       const decisionRequired = run.status === "decision_required";
       view.resume.hidden = !decisionRequired || !run.result?.decisionRequired?.nextEndpointId;
@@ -49662,7 +49824,7 @@ function discussionPage(ctx) {
         compose.node,
         contextNote,
         h("div", "ec-row", send, stop, reset),
-        h("p", "ec-muted", "\u65B0\u5EFA\u8BA8\u8BBA\u4F1A\u91CD\u65B0\u8BFB\u53D6\u5267\u60C5\u80CC\u666F\uFF1B\u5237\u65B0\u9875\u9762\u4F1A\u6E05\u9664\u672C\u9875\u95EE\u7B54\u3002\u56DE\u590D\u652F\u6301 Markdown\uFF0C\u590D\u5236\u4FDD\u7559\u539F\u6587\u3002")
+        h("p", "ec-muted", "\u65B0\u5EFA\u8BA8\u8BBA\u4F1A\u91CD\u65B0\u8BFB\u53D6\u5267\u60C5\u80CC\u666F\uFF1B\u5237\u65B0\u9875\u9762\u4F1A\u6E05\u9664\u672C\u9875\u95EE\u7B54\u3002\u6240\u6709\u6D88\u606F\u5747\u53EF\u590D\u5236\u6216\u7F16\u8F91\uFF0C\u56DE\u590D\u652F\u6301 Markdown\uFF0C\u590D\u5236\u4FDD\u7559\u539F\u6587\u3002")
       ),
       card("\u8BA8\u8BBA\u8BB0\u5F55", {}, results)
     )

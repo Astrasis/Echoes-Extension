@@ -1067,10 +1067,13 @@
   border-radius: var(--ec-radius-small);
   overflow-wrap: anywhere;
 }
-.ec-discussion-user { align-self: flex-end; max-width: 90%; background: var(--ec-accent-soft); }
-.ec-discussion-user > .ec-discussion-author { display: block; margin-bottom: 4px; text-align: right; }
+.ec-discussion-user { display: flex; flex-direction: column; align-self: flex-end; gap: 6px; max-width: 90%; background: var(--ec-accent-soft); }
+.ec-discussion-user.is-editing { width: 96%; max-width: 96%; }
+.ec-discussion-user-head { flex-wrap: nowrap; }
 .ec-discussion-reply { display: flex; flex-direction: column; align-self: flex-start; gap: 10px; width: 96%; background: var(--ec-raised); }
 .ec-discussion-text:empty { display: none; }
+.ec-discussion-editor { display: flex; flex-direction: column; gap: 8px; }
+.ec-discussion-editor-actions { justify-content: flex-end; }
 
 .ec-markdown { min-width: 0; max-width: 100%; }
 .ec-markdown[data-markdown="rendered"] { white-space: normal; }
@@ -1111,6 +1114,7 @@
   .ec-rail-layout { grid-template-columns: 160px minmax(0, 1fr); }
   .ec-discussion { grid-template-columns: minmax(0, 1fr); }
   .ec-discussion > .ec-card:first-child { position: static; }
+  .ec-discussion-user.is-editing, .ec-discussion-reply { width: 100%; max-width: 100%; }
 }
 
 @media (max-width: 760px) {
