@@ -24194,7 +24194,7 @@ __export(client_exports, {
 });
 async function requestJson(path, init, prepared2 = false) {
   if (isChatReset() && init?.method === "POST" && /^(\/memory\/extractions|\/summaries\/|\/status\/updates|\/retrieval\/)/.test(path)) {
-    throw new Error("\u5F53\u524D\u804A\u5929\u6570\u636E\u5DF2\u8FDB\u5165\u6E05\u7A7A\u6D41\u7A0B\uFF0C\u8BF7\u5B8C\u6210\u6E05\u7406\u540E\u5237\u65B0\u9875\u9762\u3002");
+    throw new Error("\u5F53\u524D\u804A\u5929\u6570\u636E\u6B63\u5728\u6E05\u7A7A\uFF0C\u8BF7\u7B49\u5F85\u6E05\u7A7A\u5B8C\u6210\u540E\u518D\u8BD5\u3002");
   }
   if (!prepared2 && init?.method === "POST" && typeof init.body === "string" && /^(\/memory\/extractions|\/summaries\/(?:generate|coverage|batch-overview)|\/status\/updates|\/retrieval\/|\/endpoints\/)/.test(path)) {
     init = { ...init, body: JSON.stringify(taskRequestConfiguration(path, JSON.parse(init.body), getSettings())) };
@@ -24253,7 +24253,7 @@ var init_client = __esm({
     REQUEST_TIMEOUT_MS = 6e4;
     echoesApi = {
       async discuss(input2, signal, onEvent) {
-        if (isChatReset()) throw new Error("\u5F53\u524D\u804A\u5929\u5DF2\u8FDB\u5165\u6E05\u7A7A\u6D41\u7A0B\uFF0C\u8BF7\u5237\u65B0\u9875\u9762\u540E\u64CD\u4F5C\u3002");
+        if (isChatReset()) throw new Error("\u5F53\u524D\u804A\u5929\u6570\u636E\u6B63\u5728\u6E05\u7A7A\uFF0C\u8BF7\u7B49\u5F85\u6E05\u7A7A\u5B8C\u6210\u540E\u518D\u8BD5\u3002");
         const response = await fetch(`${API_ROOT}/discussion/generate`, {
           method: "POST",
           signal,
@@ -24514,7 +24514,7 @@ var init_client = __esm({
 
 // src/shared/build-info.ts
 init_domain();
-var ECHOES_BUILD_INFO = { appVersion: "4.3.6", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
+var ECHOES_BUILD_INFO = { appVersion: "4.3.7", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
 
 // src/extension/summary/summary-coordinator.ts
 init_summary_prompts();
@@ -31896,6 +31896,14 @@ function entryUndoKey(entry) {
   if (item?.kind === "summary_stage_overview") return `stage:${item.stage.id}`;
   return void 0;
 }
+function canonicalJson(value) {
+  return JSON.stringify(value, (_key, item) => {
+    if (item instanceof RegExp) return { source: item.source, flags: item.flags };
+    if (item && typeof item === "object" && !Array.isArray(item))
+      return Object.fromEntries(Object.entries(item).sort(([left], [right]) => left.localeCompare(right)));
+    return item;
+  });
+}
 function undoFingerprint(entry) {
   if (!entry) return "";
   const copy = structuredClone(entry);
@@ -31909,12 +31917,7 @@ function undoFingerprint(entry) {
     item.batch.state = item.batch.state === "stale" ? "stale" : "sync_state";
     delete item.batch.updatedAt;
   }
-  return JSON.stringify(copy, (_key, value) => {
-    if (value instanceof RegExp) return { source: value.source, flags: value.flags };
-    if (value && typeof value === "object" && !Array.isArray(value))
-      return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)));
-    return value;
-  });
+  return canonicalJson(copy);
 }
 async function listMemoryUndo(worldbookName, chatId) {
   return await readLocalRecord(journalKey(worldbookName, chatId)) ?? [];
@@ -32000,7 +32003,7 @@ function applyMemoryUndo(record3, entries) {
   const catalog = entries.find((entry) => entry.extra?.echoes?.kind === (record3.kind === "structured" ? "catalog" : "summary_catalog"))?.extra.echoes.catalog;
   if (!catalog || catalog.chatId !== record3.chatId || catalog.namespaceId !== record3.namespaceId) throw new Error("\u8BB0\u5FC6\u76EE\u5F55\u5DF2\u88AB\u66FF\u6362\uFF0C\u4E0D\u80FD\u5E94\u7528\u65E7\u64A4\u9500\u3002");
   for (const schema4 of record3.schemas) {
-    if (JSON.stringify(catalog.types.find((type) => type.id === schema4.id)) !== JSON.stringify(schema4))
+    if (canonicalJson(catalog.types.find((type) => type.id === schema4.id)) !== canonicalJson(schema4))
       throw new Error("\u76F8\u5173\u8868\u7ED3\u6784\u5DF2\u53D8\u5316\uFF0C\u64A4\u9500\u5DF2\u53D6\u6D88\uFF1B\u8BF7\u4F7F\u7528\u5FEB\u7167\u5BF9\u7167\u5904\u7406\u3002");
   }
   const current = new Map(entries.map((entry) => [entryUndoKey(entry), entry]));
@@ -33015,6 +33018,76 @@ var SummaryWorldbookStore = class {
       ...catalog,
       pendingRetrievalDeletes: catalog.pendingRetrievalDeletes.filter((id) => !removed.has(id))
     }));
+  }
+  async upgradeFormat(worldbookName, signal) {
+    return this.serialize(worldbookName, async () => {
+      signal?.throwIfAborted();
+      const chatId = SillyTavern.getContext().chatId;
+      if (!chatId || helper().getChatWorldbookName("current") !== worldbookName) {
+        throw new Error("\u804A\u5929\u6216\u4E16\u754C\u4E66\u5DF2\u5207\u6362\uFF0C\u672A\u5347\u7EA7\u603B\u7ED3\u683C\u5F0F\u3002");
+      }
+      const existing = await helper().getWorldbook(worldbookName);
+      signal?.throwIfAborted();
+      const initial = readState(worldbookName, existing);
+      if (!initial) throw new Error("\u5F53\u524D\u4E16\u754C\u4E66\u6CA1\u6709\u603B\u7ED3\u76EE\u5F55\u3002");
+      if (initial.catalog.chatId !== chatId) throw new Error("\u603B\u7ED3\u76EE\u5F55\u4E0D\u5C5E\u4E8E\u5F53\u524D\u804A\u5929\uFF0C\u672A\u5347\u7EA7\u603B\u7ED3\u683C\u5F0F\u3002");
+      const needsUpgrade = existing.some((entry) => {
+        const raw2 = entry.extra?.echoes;
+        if (raw2?.kind === "summary_catalog") {
+          return raw2.version !== 2 || raw2.catalog?.formatVersion !== 2 || raw2.formatVersion !== void 0 && raw2.formatVersion !== 2;
+        }
+        if (raw2?.kind === "summary_slice") {
+          return raw2.version !== 2 || raw2.formatVersion !== void 0 && raw2.formatVersion !== 2;
+        }
+        return false;
+      });
+      if (!needsUpgrade) return initial;
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const entries = await helper().updateWorldbookWith(worldbookName, (currentEntries) => {
+        signal?.throwIfAborted();
+        if (SillyTavern.getContext().chatId !== chatId || helper().getChatWorldbookName("current") !== worldbookName) {
+          throw new Error("\u804A\u5929\u6216\u4E16\u754C\u4E66\u5DF2\u5207\u6362\uFF0C\u672A\u5347\u7EA7\u603B\u7ED3\u683C\u5F0F\u3002");
+        }
+        const current = readState(worldbookName, currentEntries);
+        if (!current || current.catalog.chatId !== chatId || current.catalog.namespaceId !== initial.catalog.namespaceId) {
+          throw new Error("\u603B\u7ED3\u76EE\u5F55\u5DF2\u53D8\u5316\uFF0C\u672A\u5347\u7EA7\u603B\u7ED3\u683C\u5F0F\u3002");
+        }
+        const catalog = summaryCatalogSchema.parse({ ...current.catalog, formatVersion: 2, updatedAt: now });
+        return currentEntries.map((entry) => {
+          const item = metadata(entry);
+          if (item?.kind === "summary_catalog") {
+            return { ...entry, ...catalogEntry(catalog) };
+          }
+          if (item?.kind === "summary_slice") {
+            const raw2 = entry.extra?.echoes;
+            if (raw2?.version !== 2 || raw2?.formatVersion !== void 0) {
+              try {
+                const upgraded = summarySliceSchema.parse({
+                  id: item.summaryId,
+                  timestamp: item.timestamp || "\u65F6\u95F4\u4E0D\u660E",
+                  title: item.title,
+                  content: entry.content,
+                  tags: item.tags,
+                  ...item.continuity ? { continuity: item.continuity } : {},
+                  recallFlags: item.recallFlags ?? [],
+                  ...item.retrievalText ? { retrievalText: item.retrievalText } : {},
+                  batch: item.batch,
+                  sliceNumber: item.sliceNumber,
+                  worldbookUid: entry.uid
+                });
+                return { ...entry, ...sliceEntry(upgraded) };
+              } catch (error62) {
+                console.warn(`[Echoes] Skipping malformed legacy summary slice (uid=${entry.uid}) during format upgrade:`, error62);
+              }
+            }
+          }
+          return entry;
+        });
+      });
+      const updated = readState(worldbookName, entries);
+      if (!updated) throw new Error("\u5347\u7EA7\u540E\u65E0\u6CD5\u8BFB\u53D6\u603B\u7ED3\u76EE\u5F55\u3002");
+      return updated;
+    });
   }
   updateState(worldbookName, updater, invalidate = true) {
     return this.serialize(worldbookName, async () => {
@@ -35860,6 +35933,16 @@ var SummaryCoordinator = class {
     if (!isChatReset(chatId)) this.deferredIntegrity.add(chatId);
     return true;
   }
+  async upgradeSummaryFormat() {
+    const chatId = SillyTavern.getContext().chatId;
+    if (!chatId) throw new Error("\u8BF7\u5148\u9009\u62E9\u804A\u5929\u3002");
+    return await this.startRun(chatId, async (signal) => {
+      const state = await this.load(signal);
+      const upgraded = await this.store.upgradeFormat(state.worldbookName, signal);
+      this.emitProgress(upgraded);
+      return this.applyIntegrityCheck(upgraded, signal);
+    }, defaultDecision, false);
+  }
   async checkIntegrity(currentState) {
     const chatId = SillyTavern.getContext().chatId;
     if (!chatId || currentState && currentState.catalog.chatId !== chatId) {
@@ -36755,7 +36838,7 @@ ${failures.join("\n")}`,
       } catch (error62) {
         if (signal.aborted || error62 instanceof Error && error62.name === "AbortError") throw error62;
         if (currentBatchNumber === void 0) throw error62;
-        throw new Error(`\u6279\u6B21 ${currentBatchNumber} \u751F\u6210\u5931\u8D25\uFF0C\u5DF2\u505C\u6B62\u540E\u7EED\u8C03\u7528\uFF1B\u6B64\u524D\u5B8C\u6210\u7684 ${completed} \u4E2A\u6279\u6B21\u603B\u7ED3\u5DF2\u4FDD\u7559\u3002${error62 instanceof Error ? error62.message : String(error62)}`);
+        throw new Error(`\u6279\u6B21 ${currentBatchNumber} \u751F\u6210\u5931\u8D25\uFF0C\u5DF2\u505C\u6B62\u540E\u7EED\u8C03\u7528\uFF1B\u6B64\u524D\u5B8C\u6210\u7684 ${completed} \u4E2A\u6279\u6B21\u603B\u7ED3\u5DF2\u4FDD\u7559\u3002${error62 instanceof Error ? error62.message : String(error62)}`, { cause: error62 });
       } finally {
         options.signal?.removeEventListener("abort", cancel);
       }
@@ -36824,7 +36907,12 @@ ${failures.join("\n")}`,
       result = (await this.trackedJob(state.catalog.chatId, () => echoesApi.startBatchOverview(request), signal)).result;
       await assertCurrent();
       if (!result.decisionRequired) break;
-      if (!await abortable(decide(result.decisionRequired), signal)) throw new DOMException("\u9636\u6BB5\u603B\u7ED3\u5DF2\u505C\u6B62\u3002", "AbortError");
+      if (!await abortable(decide(result.decisionRequired), signal)) {
+        throw new TaskFailureError(
+          result.decisionRequired.message || "\u9636\u6BB5\u603B\u7ED3\u7AEF\u70B9\u54CD\u5E94\u4E0D\u786E\u5B9A\uFF0C\u5DF2\u6682\u505C\u5408\u5E76\u3002",
+          "ambiguous"
+        );
+      }
       request = { ...initialRequest, resumeAfterEndpointId: result.decisionRequired.failedEndpointId };
     }
     if (result.outcome !== "completed" || !result.content?.trim()) throw new Error("\u9636\u6BB5\u603B\u7ED3\u672A\u8FD4\u56DE\u6B63\u6587\u3002");
@@ -36871,7 +36959,12 @@ ${failures.join("\n")}`,
         result = (await this.trackedJob(state.catalog.chatId, () => echoesApi.startBatchOverview(request), signal)).result;
         if (!result.decisionRequired) break;
         await assertOverviewCurrent();
-        if (!await abortable(decide(result.decisionRequired), signal)) throw new DOMException("\u6279\u6B21\u603B\u7ED3\u5DF2\u505C\u6B62\u3002", "AbortError");
+        if (!await abortable(decide(result.decisionRequired), signal)) {
+          throw new TaskFailureError(
+            result.decisionRequired.message || "\u6279\u6B21\u603B\u7ED3\u7AEF\u70B9\u54CD\u5E94\u4E0D\u786E\u5B9A\uFF0C\u5DF2\u4FDD\u7559\u5DF2\u5B8C\u6210\u5207\u7247\u5E76\u6682\u505C\u3002",
+            "ambiguous"
+          );
+        }
         await this.assertCurrentSourceUnchanged(state, batch);
         request = { ...initialRequest, resumeAfterEndpointId: result.decisionRequired.failedEndpointId };
       }
@@ -36889,6 +36982,7 @@ ${failures.join("\n")}`,
         console.warn("[Echoes] Could not save batch summary failure state.", saveError);
       }
       if (signal.aborted || error62 instanceof DOMException && error62.name === "AbortError") throw error62;
+      if (error62 instanceof TaskFailureError) throw new TaskFailureError(message, error62.category, { cause: error62 });
       throw new Error(message, { cause: error62 });
     }
   }
@@ -37070,6 +37164,7 @@ ${previous.error?.message ?? previous.message}
   async syncSlices(initialState, slices, deletedSliceIds, decide = defaultDecision, signal, textOnly = false) {
     const settings = getSettings();
     signal?.throwIfAborted();
+    if (slices.length === 0 && deletedSliceIds.length === 0) return initialState;
     const embeddingGroup = textOnly ? void 0 : settings.retrieval.embeddingGroups.find((group) => group.id === settings.summary.embeddingGroupId);
     if (!embeddingGroup && !initialState.catalog.retrievalCollectionId) {
       let state2 = initialState;
@@ -37085,6 +37180,9 @@ ${previous.error?.message ?? previous.message}
     const collectionChanged = collectionId !== previousCollectionId;
     if (collectionChanged && previousCollectionId) return state;
     const targetSlices = collectionChanged || ensured.recreated ? state.slices : slices;
+    if (targetSlices.length === 0 && deletedSliceIds.length === 0) {
+      return state;
+    }
     if (targetSlices.length > 100 || deletedSliceIds.length > 1e3) {
       const batches = Math.max(
         Math.ceil(targetSlices.length / 100),
@@ -37152,7 +37250,7 @@ ${previous.error?.message ?? previous.message}
       state = await this.store.clearPendingDeletes(state.worldbookName, deletedSliceIds);
     }
     if (result.decisionRequired || result.ambiguous > 0) {
-      throw new DOMException("\u5411\u91CF\u540C\u6B65\u5DF2\u6682\u505C\uFF1A\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u5DF2\u4FDD\u7559\u5B8C\u6210\u90E8\u5206\uFF0C\u540E\u7EED\u6279\u6B21\u672A\u63D0\u4EA4\u3002", "AbortError");
+      throw new TaskFailureError("\u5411\u91CF\u540C\u6B65\u5DF2\u6682\u505C\uFF1A\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u5DF2\u4FDD\u7559\u5B8C\u6210\u90E8\u5206\uFF0C\u540E\u7EED\u6279\u6B21\u672A\u63D0\u4EA4\u3002", "ambiguous");
     }
     if (embeddingGroup && unreadyIds.size > 0) {
       const reason = result.attempts.filter((attempt) => attempt.outcome !== "succeeded").at(-1)?.message;
@@ -37516,7 +37614,15 @@ function appendMemoryHistory(before, after) {
 }
 async function readMemoryHistory(worldbookName) {
   const entries = await window.TavernHelper.getWorldbook(worldbookName);
-  return entries.filter((entry) => entry.extra?.echoes?.kind === "memory_history").map((entry) => memoryHistorySchema.parse(entry.extra.echoes.record)).sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
+  return entries.flatMap((entry) => {
+    if (entry.extra?.echoes?.kind !== "memory_history") return [];
+    const parsed = memoryHistorySchema.safeParse(entry.extra.echoes.record);
+    if (!parsed.success) {
+      console.warn(`[Echoes] Skipping malformed memory history entry (uid=${entry.uid}) in ${worldbookName}:`, parsed.error);
+      return [];
+    }
+    return [parsed.data];
+  }).sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
 }
 
 // src/extension/worldbook/worldbook-memory.ts
@@ -38112,8 +38218,7 @@ var WorldbookMemoryStore = class {
         });
         if (options.batch.mode !== "cleaning") updateCheckpoint(catalog, options.batch.endMessageId);
         catalog.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-        updateCatalogEntry(catalogEntryValue, catalog);
-        structuredMemoryCatalogSchema.parse(catalog);
+        updateCatalogEntry(catalogEntryValue, structuredMemoryCatalogSchema.parse(catalog));
         appendMemoryHistory(before, entries);
         if (beforeAll) undoId = await recordMemoryUndo(options.worldbookName, "structured", "\u5E94\u7528\u8BB0\u5FC6\u6E05\u6D17", beforeAll, entries);
         return entries;
@@ -38238,15 +38343,14 @@ var WorldbookMemoryStore = class {
             rows = rows.filter((row) => row.id !== existingRow.id);
             summary.deleted += 1;
           }
-          validateAliases(rows, importedRow);
+          validateAliases(rows, importedRow, catalog.types);
           rows.push(importedRow);
           entries.push(rowEntry(importedType, importedRow));
           summary.added += 1;
         }
       }
       catalog.updatedAt = now;
-      updateCatalogEntry(catalogEntryValue, catalog);
-      structuredMemoryCatalogSchema.parse(catalog);
+      updateCatalogEntry(catalogEntryValue, structuredMemoryCatalogSchema.parse(catalog));
       appendMemoryHistory(before, entries);
       return entries;
     }, { render: "debounced" });
@@ -38359,8 +38463,7 @@ var WorldbookMemoryStore = class {
         const { entry, catalog } = catalogFromEntries(entries);
         mutator(entries, catalog);
         catalog.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-        updateCatalogEntry(entry, catalog);
-        structuredMemoryCatalogSchema.parse(catalog);
+        updateCatalogEntry(entry, structuredMemoryCatalogSchema.parse(catalog));
         appendMemoryHistory(before, entries);
         if (beforeAll) undoId = await recordMemoryUndo(worldbookName, "structured", undoLabel, beforeAll, entries);
         return entries;
@@ -38377,7 +38480,7 @@ var WorldbookMemoryStore = class {
         const next = applyMemoryUndo(record3, entries);
         const restored = this.stateFromEntries(target.worldbookName, next);
         const affected = new Set(record3.changes.map((change) => change.before?.extra?.echoes?.rowId).filter(Boolean));
-        for (const row of restored.rows.filter((row2) => affected.has(row2.id))) validateAliases(restored.rows, row);
+        for (const row of restored.rows.filter((row2) => affected.has(row2.id))) validateAliases(restored.rows, row, restored.catalog.types);
         for (const change of record3.changes) if (change.before) {
           const type = restored.catalog.types.find((type2) => type2.id === change.before.extra.echoes.typeId);
           rowFromEntry(change.before, type);
@@ -38799,6 +38902,8 @@ async function evaluateExtractionOperations(rawOperations, options) {
       operations.push(effective);
       reviewItems.push({ index: opIndex, state: "valid", operation: effective });
     } catch (error62) {
+      options.signal?.throwIfAborted();
+      if (error62 instanceof Error && error62.name === "AbortError") throw error62;
       const reason = error62 instanceof Error ? error62.message : String(error62);
       rejectedOperations.push({ index: opIndex, operation, reason });
       reviewItems.push({ index: opIndex, state: "rejected", operation, reason });
@@ -40772,7 +40877,7 @@ function isLatestAssistant(messageId) {
   return String(messageId) === String(index) || String(messageId) === String(message.message_id ?? message.id ?? index);
 }
 var StatusAutomation = class {
-  unfinished = /* @__PURE__ */ new Set();
+  unfinished = /* @__PURE__ */ new Map();
   isPreparingContext = () => false;
   targetIndex() {
     const chatId = SillyTavern.getContext().chatId;
@@ -40783,9 +40888,25 @@ var StatusAutomation = class {
     this.isPreparingContext = isPreparingContext;
     const events = SillyTavern.getContext().eventSource;
     events?.on("generation_started", (type, _options, dryRun) => {
-      if (dryRun || isPreparingContext() || !REPLY_GENERATION_TYPES.has(type ?? "normal") && type !== "impersonate") return;
+      if (dryRun || isPreparingContext()) return;
       const chatId = SillyTavern.getContext().chatId;
-      if (chatId) this.unfinished.add(chatId);
+      if (!chatId) return;
+      if (REPLY_GENERATION_TYPES.has(type ?? "normal")) {
+        this.unfinished.set(chatId, "reply");
+      } else if (type === "impersonate" && !this.unfinished.has(chatId)) {
+        this.unfinished.set(chatId, "impersonate");
+      }
+    });
+    const releaseImpersonate = () => {
+      const chatId = SillyTavern.getContext().chatId;
+      if (chatId && this.unfinished.get(chatId) === "impersonate") this.unfinished.delete(chatId);
+    };
+    events?.on("impersonate_ready", releaseImpersonate);
+    events?.on("generation_ended", releaseImpersonate);
+    events?.on("generation_stopped", () => {
+      if (isPreparingContext()) return;
+      const chatId = SillyTavern.getContext().chatId;
+      if (chatId) this.unfinished.delete(chatId);
     });
     events?.on("character_message_rendered", (messageId, type) => {
       if (isPreparingContext() || !REPLY_GENERATION_TYPES.has(type ?? "normal") || !isLatestAssistant(messageId)) return;
@@ -45929,12 +46050,12 @@ var memoryTemplatesFileSchema = external_exports.object({
   format: external_exports.literal("echoes-memory-templates", { error: "\u4E0D\u662F Echoes \u7C7B\u578B\u6A21\u677F\u6587\u4EF6\u3002" }),
   version: external_exports.literal(1, { error: "\u4EC5\u652F\u6301\u7248\u672C 1 \u7684\u7C7B\u578B\u6A21\u677F\u6587\u4EF6\u3002" }),
   exportedAt: external_exports.string().datetime(),
-  templates: external_exports.array(memoryTypeTemplateInputSchema.required({ id: true }).strict())
-}).strict();
+  templates: external_exports.array(memoryTypeTemplateInputSchema.required({ id: true }))
+});
 var memoryTableTransferSchema = external_exports.object({
-  type: memoryTypeInputSchema.required({ id: true }).strict(),
-  rows: external_exports.array(memoryRowInputSchema.omit({ source: true }).strict()).optional()
-}).strict().transform((table2, context) => {
+  type: memoryTypeInputSchema.required({ id: true }),
+  rows: external_exports.array(memoryRowInputSchema.omit({ source: true })).optional()
+}).transform((table2, context) => {
   for (const [index, row] of (table2.rows ?? []).entries()) {
     try {
       row.values = validateMemoryValues(table2.type.columns, row.values);
@@ -45953,7 +46074,7 @@ var memoryTablesFileSchema = external_exports.object({
   version: external_exports.literal(1, { error: "\u4EC5\u652F\u6301\u7248\u672C 1 \u7684\u8BB0\u5FC6\u8868\u6587\u4EF6\u3002" }),
   exportedAt: external_exports.string().datetime(),
   tables: external_exports.array(memoryTableTransferSchema)
-}).strict();
+});
 function parseFile(text, schema4) {
   let raw2;
   try {
@@ -50751,6 +50872,34 @@ init_settings();
 
 // src/extension/maintenance/diagnostics.ts
 init_client();
+init_settings();
+function referencedCredentialIds(settings = getSettings()) {
+  const endpoints = [
+    ...settings.generationGroups,
+    ...settings.retrieval.embeddingGroups,
+    ...settings.retrieval.rerankSets
+  ].flatMap((group) => group.endpoints);
+  return [...new Set(endpoints.flatMap((endpoint) => endpoint.credentialId ? [endpoint.credentialId] : []))];
+}
+async function buildBackendRepairRequest(kinds, signal, settings = getSettings()) {
+  let orphanCredentialIds;
+  if (kinds.includes("orphan_credentials")) {
+    const referenced = new Set(referencedCredentialIds(settings));
+    const credentials = await echoesApi.listCredentials(signal);
+    signal?.throwIfAborted();
+    orphanCredentialIds = credentials.map((credential) => credential.id).filter((id) => !referenced.has(id));
+  }
+  return {
+    kinds,
+    ...orphanCredentialIds ? { orphanCredentialIds } : {},
+    confirmed: true
+  };
+}
+function requiresReadyVectors() {
+  if (typeof SillyTavern === "undefined") return true;
+  const settings = getSettings();
+  return Boolean(settings.summary.embeddingGroupId && settings.retrieval.embeddingGroups.some((group) => group.id === settings.summary.embeddingGroupId));
+}
 async function inspectWorldbookDiagnostics() {
   const worldbook = {};
   const errors = [];
@@ -50781,10 +50930,12 @@ async function inspectWorldbookDiagnostics() {
   try {
     const state = await new SummaryWorldbookStore().inspect(name);
     const slices = state.slices;
+    const requireVectors = requiresReadyVectors();
     let mismatches = state.catalog.pendingRetrievalDeletes.length;
     const collection = state.catalog.retrievalCollectionId;
-    if (!collection) mismatches += slices.length;
-    else for (let offset = 0; offset < slices.length; offset += 1e3) {
+    if (!collection) {
+      if (requireVectors) mismatches += slices.length;
+    } else for (let offset = 0; offset < slices.length; offset += 1e3) {
       const expected = await Promise.all(slices.slice(offset, offset + 1e3).map(async (slice) => ({
         id: await summaryRetrievalDocumentId(collection, slice.id),
         hash: await summaryRetrievalContentHash(slice)
@@ -50793,7 +50944,7 @@ async function inspectWorldbookDiagnostics() {
       const byId = new Map(actual.documents.map((item) => [item.documentId, item]));
       mismatches += expected.filter((item) => {
         const document2 = byId.get(item.id);
-        return document2?.contentHash !== item.hash || document2.vectorState !== "ready";
+        return document2?.contentHash !== item.hash || requireVectors && document2.vectorState !== "ready";
       }).length;
     }
     worldbook.summaryIndexMismatches = mismatches;
@@ -50814,15 +50965,13 @@ function diagnosticsPage(ctx) {
     const inspected = await inspectWorldbookDiagnostics();
     if (ctx.signal.aborted) return;
     const helper6 = window.TavernHelper;
-    const settings = getSettings();
-    const endpoints = [...settings.generationGroups, ...settings.retrieval.embeddingGroups, ...settings.retrieval.rerankSets].flatMap((group) => group.endpoints);
     const result = await ctx.job("\u8FD0\u884C\u7CFB\u7EDF\u8BCA\u65AD", () => echoesApi.startDiagnostics({
       clientProtocol: ECHOES_BUILD_INFO.apiProtocolVersion,
       clientVersion: ECHOES_BUILD_INFO.appVersion,
       settingsFormatVersion: storedSettingsFormatVersion(),
       worldbook: inspected.worldbook,
       tavernHelper: Object.fromEntries(["getWorldbook", "updateWorldbookWith", "getChatMessages", "setChatMessages"].map((key2) => [key2, typeof helper6?.[key2] === "function"])),
-      credentialIds: [...new Set(endpoints.flatMap((endpoint) => endpoint.credentialId ? [endpoint.credentialId] : []))]
+      credentialIds: referencedCredentialIds()
     }));
     if (ctx.signal.aborted) return;
     lastReport = result;
@@ -50858,7 +51007,7 @@ function diagnosticsPage(ctx) {
         if (!await confirmAction({ title: `\u4FEE\u590D ${selected.size} \u4E2A\u9879\u76EE\uFF1F`, message: "\u5EFA\u8BAE\u5148\u5728\u201C\u5907\u4EFD\u4E0E\u64A4\u9500\u201D\u4E2D\u5BFC\u51FA\u5907\u4EFD\u3002", confirmLabel: "\u4FEE\u590D" })) return;
         ctx.guard();
         if (selected.has("settings_format")) saveSettings(getSettings());
-        if (selected.has("summary_format")) await ctx.summary.checkIntegrity();
+        if (selected.has("summary_format")) await ctx.summary.upgradeSummaryFormat();
         if (selected.has("retrieval_index")) {
           await ctx.run("\u4FEE\u590D\u603B\u7ED3\u7D22\u5F15", () => ctx.summary.repairIndex(), () => ctx.summary.stop(), "summary");
           const verified = await inspectWorldbookDiagnostics();
@@ -50873,7 +51022,11 @@ function diagnosticsPage(ctx) {
           await clearCreativePreferences();
         }
         const backend = [...selected].filter((kind) => !FRONTEND_REPAIRS.has(kind));
-        if (backend.length) modal("\u4FEE\u590D\u7ED3\u679C", lazy2("\u5B8C\u6574\u7ED3\u679C", await ctx.job("\u7CFB\u7EDF\u4FEE\u590D", () => echoesApi.startRepair({ kinds: backend, confirmed: true }))));
+        if (backend.length) {
+          const request = await buildBackendRepairRequest(backend, ctx.signal);
+          if (ctx.signal.aborted) return;
+          modal("\u4FEE\u590D\u7ED3\u679C", lazy2("\u5B8C\u6574\u7ED3\u679C", await ctx.job("\u7CFB\u7EDF\u4FEE\u590D", () => echoesApi.startRepair(request))));
+        }
         await run();
       }, { icon: "screwdriver-wrench" })
     ), host)
