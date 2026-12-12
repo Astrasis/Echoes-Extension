@@ -19723,8 +19723,8 @@ function date4(params) {
 
 // src/shared/business-regex.ts
 var BUSINESS_REGEX_RULES = [
-  { id: "aliasName", group: "\u4EBA\u7269\u4E0E\u8D44\u6599", name: "\u522B\u540D\u5217\u540D\u79F0", pattern: "^(\u522B\u540D|\u522B\u79F0|aliases?|alternate_names?)$", flags: "i", usage: "\u8BC6\u522B\u4F5C\u4E3A\u522B\u540D\u4F7F\u7528\u7684\u8868\u683C\u5217\u540D\u79F0\u3002" },
-  { id: "aliasId", group: "\u4EBA\u7269\u4E0E\u8D44\u6599", name: "\u522B\u540D\u5217\u6807\u8BC6", pattern: "^(aliases?|alternate_names?)$", flags: "i", usage: "\u8BC6\u522B\u4F5C\u4E3A\u522B\u540D\u4F7F\u7528\u7684\u8868\u683C\u5217 ID\u3002" },
+  { id: "aliasName", group: "\u4EBA\u7269\u4E0E\u8D44\u6599", name: "\u522B\u540D\u5217\u540D\u79F0", pattern: "^(\u522B\u540D|\u522B\u79F0|alias(?:es)?|alternate_names?)$", flags: "i", usage: "\u8BC6\u522B\u4F5C\u4E3A\u522B\u540D\u4F7F\u7528\u7684\u8868\u683C\u5217\u540D\u79F0\u3002" },
+  { id: "aliasId", group: "\u4EBA\u7269\u4E0E\u8D44\u6599", name: "\u522B\u540D\u5217\u6807\u8BC6", pattern: "^(alias(?:es)?|alternate_names?)$", flags: "i", usage: "\u8BC6\u522B\u4F5C\u4E3A\u522B\u540D\u4F7F\u7528\u7684\u8868\u683C\u5217 ID\u3002" },
   { id: "aliasSeparator", group: "\u4EBA\u7269\u4E0E\u8D44\u6599", name: "\u522B\u540D\u5206\u9694\u7B26", pattern: "[\\n/\u3001,\uFF0C;\uFF1B]", flags: "", usage: "\u628A\u6587\u672C\u5217\u62C6\u6210\u591A\u4E2A\u522B\u540D\uFF1B\u663E\u5F0F aliases \u6570\u7EC4\u4E0D\u53D7\u5F71\u54CD\u3002" },
   { id: "reasoningClosed", group: "\u6A21\u578B\u8F93\u51FA", name: "\u5B8C\u6574\u601D\u8003\u5757", pattern: "<(thinking|think)>[\\s\\S]*?<\\/\\1>", flags: "gi", usage: "\u89E3\u6790 JSON \u524D\u79FB\u9664\u5339\u914D\u7684\u601D\u8003\u5757\uFF0C\u907F\u514D\u628A\u601D\u8003\u8349\u7A3F\u5F53\u4F5C\u6700\u7EC8\u7ED3\u679C\u3002" },
   { id: "reasoningOpen", group: "\u6A21\u578B\u8F93\u51FA", name: "\u672A\u95ED\u5408\u601D\u8003\u5757", pattern: "<(thinking|think)>", flags: "i", usage: "\u5B8C\u6574\u601D\u8003\u5757\u79FB\u9664\u540E\uFF0C\u4ECE\u6B8B\u7559\u5F00\u6807\u7B7E\u5904\u622A\u65AD\u3002\u5EFA\u8BAE\u548C\u5B8C\u6574\u601D\u8003\u5757\u89C4\u5219\u4E00\u8D77\u8C03\u6574\u3002" },
@@ -20007,7 +20007,13 @@ function lenientObject(text, start, budget) {
 function isObject2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
-function parseProviderJsonObject(raw, label, requiredKey, rules = {}) {
+function parseProviderJsonObject(raw, label, requiredKey, rules = {}, secrets = []) {
+  const preview = (text) => {
+    for (const secret of secrets) {
+      if (secret) text = text.replaceAll(secret, "[REDACTED]");
+    }
+    return text;
+  };
   if (raw.length > MAX_RESPONSE_CHARACTERS) throw new Error("\u6A21\u578B\u54CD\u5E94\u8D85\u8FC7 JSON \u89E3\u6790\u957F\u5EA6\u9650\u5236\uFF0816 Mi \u5B57\u7B26\uFF09\u3002");
   const cleaned = withoutReasoning(raw, rules);
   const budget = new ParseBudget(cleaned.length);
@@ -20026,10 +20032,11 @@ function parseProviderJsonObject(raw, label, requiredKey, rules = {}) {
       return isObject2(candidate) ? candidate : void 0;
     } catch (error62) {
       if (!diagnostic && keyToken && span.includes(keyToken)) {
-        const message2 = error62.message.slice(0, 300);
-        const position = message2.match(/\bposition (\d+)/);
+        const detail = error62.message;
+        const position = detail.match(/\bposition (\d+)/);
+        const message2 = secrets.length ? position?.[0] ?? "Invalid JSON" : detail.slice(0, 300);
         const offset = position ? Number(position[1]) : 0;
-        const excerpt = span.slice(Math.max(0, offset - 30), offset + 30);
+        const excerpt = preview(span).slice(Math.max(0, offset - 30), offset + 30);
         diagnostic = ` JSON \u89E3\u6790\u5931\u8D25\uFF1A${message2}\uFF1B${position ? "\u9519\u8BEF\u4F4D\u7F6E\u9644\u8FD1" : "\u5BF9\u8C61\u5F00\u5934"}\uFF1A${JSON.stringify(excerpt)}`;
       }
       return void 0;
@@ -20060,7 +20067,7 @@ function parseProviderJsonObject(raw, label, requiredKey, rules = {}) {
   }
   if (value) return value;
   const message = found && requiredKey ? `${label}\u54CD\u5E94\u4E2D\u7684 JSON \u5BF9\u8C61\u90FD\u7F3A\u5C11 "${requiredKey}" \u5B57\u6BB5\uFF1B\u56DE\u590D\u53EF\u80FD\u88AB\u622A\u65AD\u6216\u683C\u5F0F\u4E0D\u7B26\u3002` : `${label}\u54CD\u5E94\u4E2D\u6CA1\u6709\u627E\u5230\u5B8C\u6574\u7684 JSON \u5BF9\u8C61\uFF1B\u56DE\u590D\u53EF\u80FD\u88AB\u622A\u65AD\u6216\u4E0D\u542B JSON\u3002`;
-  const tailSource = cleaned.trim() ? cleaned : raw;
+  const tailSource = preview(cleaned.trim() ? cleaned : raw);
   throw new Error(`${message} \u56DE\u590D\u957F\u5EA6\uFF1A${raw.length} \u5B57\u7B26\uFF1B\u56DE\u590D\u672B\u5C3E\uFF08\u6700\u591A 200 \u5B57\u7B26\uFF09\uFF1A${tailSource.slice(-200).replace(/\s+/g, " ").trim()}${diagnostic}`);
 }
 

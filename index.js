@@ -21083,8 +21083,8 @@ var init_business_regex = __esm({
     "use strict";
     init_zod();
     BUSINESS_REGEX_RULES = [
-      { id: "aliasName", group: "\u4EBA\u7269\u4E0E\u8D44\u6599", name: "\u522B\u540D\u5217\u540D\u79F0", pattern: "^(\u522B\u540D|\u522B\u79F0|aliases?|alternate_names?)$", flags: "i", usage: "\u8BC6\u522B\u4F5C\u4E3A\u522B\u540D\u4F7F\u7528\u7684\u8868\u683C\u5217\u540D\u79F0\u3002" },
-      { id: "aliasId", group: "\u4EBA\u7269\u4E0E\u8D44\u6599", name: "\u522B\u540D\u5217\u6807\u8BC6", pattern: "^(aliases?|alternate_names?)$", flags: "i", usage: "\u8BC6\u522B\u4F5C\u4E3A\u522B\u540D\u4F7F\u7528\u7684\u8868\u683C\u5217 ID\u3002" },
+      { id: "aliasName", group: "\u4EBA\u7269\u4E0E\u8D44\u6599", name: "\u522B\u540D\u5217\u540D\u79F0", pattern: "^(\u522B\u540D|\u522B\u79F0|alias(?:es)?|alternate_names?)$", flags: "i", usage: "\u8BC6\u522B\u4F5C\u4E3A\u522B\u540D\u4F7F\u7528\u7684\u8868\u683C\u5217\u540D\u79F0\u3002" },
+      { id: "aliasId", group: "\u4EBA\u7269\u4E0E\u8D44\u6599", name: "\u522B\u540D\u5217\u6807\u8BC6", pattern: "^(alias(?:es)?|alternate_names?)$", flags: "i", usage: "\u8BC6\u522B\u4F5C\u4E3A\u522B\u540D\u4F7F\u7528\u7684\u8868\u683C\u5217 ID\u3002" },
       { id: "aliasSeparator", group: "\u4EBA\u7269\u4E0E\u8D44\u6599", name: "\u522B\u540D\u5206\u9694\u7B26", pattern: "[\\n/\u3001,\uFF0C;\uFF1B]", flags: "", usage: "\u628A\u6587\u672C\u5217\u62C6\u6210\u591A\u4E2A\u522B\u540D\uFF1B\u663E\u5F0F aliases \u6570\u7EC4\u4E0D\u53D7\u5F71\u54CD\u3002" },
       { id: "reasoningClosed", group: "\u6A21\u578B\u8F93\u51FA", name: "\u5B8C\u6574\u601D\u8003\u5757", pattern: "<(thinking|think)>[\\s\\S]*?<\\/\\1>", flags: "gi", usage: "\u89E3\u6790 JSON \u524D\u79FB\u9664\u5339\u914D\u7684\u601D\u8003\u5757\uFF0C\u907F\u514D\u628A\u601D\u8003\u8349\u7A3F\u5F53\u4F5C\u6700\u7EC8\u7ED3\u679C\u3002" },
       { id: "reasoningOpen", group: "\u6A21\u578B\u8F93\u51FA", name: "\u672A\u95ED\u5408\u601D\u8003\u5757", pattern: "<(thinking|think)>", flags: "i", usage: "\u5B8C\u6574\u601D\u8003\u5757\u79FB\u9664\u540E\uFF0C\u4ECE\u6B8B\u7559\u5F00\u6807\u7B7E\u5904\u622A\u65AD\u3002\u5EFA\u8BAE\u548C\u5B8C\u6574\u601D\u8003\u5757\u89C4\u5219\u4E00\u8D77\u8C03\u6574\u3002" },
@@ -21567,7 +21567,7 @@ function validateMemoryValues(columns, rawValues, options = {}) {
   for (const column of columns) {
     const supplied = Object.hasOwn(rawValues, column.id);
     if (options.partial && !supplied) continue;
-    let value = rawValues[column.id];
+    let value = supplied ? rawValues[column.id] : void 0;
     if ((value === void 0 || value === null || value === "") && column.defaultValue !== void 0) {
       value = structuredClone(column.defaultValue);
     }
@@ -21874,6 +21874,9 @@ var init_schemas3 = __esm({
       const activeTypeIds = new Set(request.types.filter((type) => type.enabled).map((type) => type.id));
       if (activeTypeIds.size !== request.types.length) {
         context.addIssue({ code: "custom", path: ["types"], message: "Extraction types must all be active." });
+      }
+      if (new Set(request.rows.map((row) => row.id)).size !== request.rows.length) {
+        context.addIssue({ code: "custom", path: ["rows"], message: "Duplicate extraction rowId." });
       }
       const unavailableRows = request.rows.filter((row) => !activeTypeIds.has(row.typeId));
       if (unavailableRows.length > 0) {
@@ -22839,7 +22842,7 @@ var init_batch_overview = __esm({
       content: external_exports.string().max(2e5),
       // Undefined denotes legacy metadata; null records that the old text's source is unknown.
       contentSourceHash: external_exports.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
-      state: external_exports.enum(["pending", "ready", "failed"]),
+      state: external_exports.enum(["pending", "ready", "failed", "ambiguous"]),
       error: external_exports.string().max(2e3).optional(),
       revision: external_exports.number().int().min(1),
       updatedAt: external_exports.string().datetime()
@@ -23541,14 +23544,20 @@ function normalizeTemplates(raw2) {
   ];
 }
 function normalizeStatusTemplates(raw2) {
-  const templates = Array.isArray(raw2) ? raw2.filter((item) => Boolean(item && typeof item === "object")) : [];
-  return [
-    structuredClone(DEFAULT_STATUS_TEMPLATE),
-    ...structuredClone(templates.filter((template2) => template2.id !== DEFAULT_STATUS_TEMPLATE_ID)).map((template2) => template2.promptPreset?.items ? {
-      ...template2,
-      promptPreset: { ...template2.promptPreset, items: template2.promptPreset.items.map(upgradeLegacyStatusPrompt) }
-    } : template2)
-  ];
+  const templates = [structuredClone(DEFAULT_STATUS_TEMPLATE)];
+  if (!Array.isArray(raw2)) return templates;
+  for (const item of raw2) {
+    const parsed = statusTemplateSchema.safeParse(item);
+    if (!parsed.success) {
+      console.warn("[Echoes] Skipping invalid custom status template in saved settings:", parsed.error.issues);
+      continue;
+    }
+    const template2 = parsed.data;
+    if (template2.id === DEFAULT_STATUS_TEMPLATE_ID) continue;
+    if (Array.isArray(template2.promptPreset?.items)) template2.promptPreset.items = template2.promptPreset.items.map(upgradeLegacyStatusPrompt);
+    templates.push(template2);
+  }
+  return templates;
 }
 function normalizeSummaryPromptPreset(raw2) {
   if (!raw2 || typeof raw2 !== "object" || Array.isArray(raw2)) {
@@ -23766,6 +23775,7 @@ function saveTypeTemplate(rawInput, current) {
   return structuredClone(template2);
 }
 function importTypeTemplates(templates, policy) {
+  if (!["copy", "skip", "overwrite"].includes(policy)) throw new Error("\u65E0\u6548\u7684\u5BFC\u5165\u51B2\u7A81\u7B56\u7565\u3002");
   const settings = getSettings();
   const now = (/* @__PURE__ */ new Date()).toISOString();
   let imported = 0;
@@ -24199,6 +24209,7 @@ async function requestJson(path, init, prepared2 = false) {
   if (!prepared2 && init?.method === "POST" && typeof init.body === "string" && /^(\/memory\/extractions|\/summaries\/(?:generate|coverage|batch-overview)|\/status\/updates|\/retrieval\/|\/endpoints\/)/.test(path)) {
     init = { ...init, body: JSON.stringify(taskRequestConfiguration(path, JSON.parse(init.body), getSettings())) };
   }
+  const submission = init?.method === "POST" && (/^\/(memory\/extractions|summaries\/|status\/updates|system\/(diagnostics|repairs)|maintenance\/chat-reset)/.test(path) || /^\/retrieval\/(documents\/(sync|upsert)|queries|indexes\/|endpoints\/)/.test(path));
   const requestHeaders = SillyTavern.getContext().getRequestHeaders();
   const controller = new AbortController();
   const upstreamSignal = init?.signal;
@@ -24219,12 +24230,15 @@ async function requestJson(path, init, prepared2 = false) {
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
-      throw new EchoesRequestError(payload?.error ?? `Echoes backend returned HTTP ${response.status}.`, { status: response.status });
+      const backendJson = typeof payload?.error === "string";
+      throw new EchoesRequestError(
+        backendJson ? payload.error : `Echoes backend returned HTTP ${response.status}.`,
+        { status: response.status, submission, backendJson }
+      );
     }
     if (response.status === 204) return void 0;
     return await response.json();
   } catch (error62) {
-    const submission = (init?.method ?? "GET") !== "GET";
     if (controller.signal.aborted && !upstreamSignal?.aborted) {
       throw new EchoesRequestError(
         `Echoes backend request timed out after ${REQUEST_TIMEOUT_MS / 1e3} seconds.`,
@@ -24379,8 +24393,8 @@ var init_client = __esm({
         );
         return result.job;
       },
-      async listRetrievalCollections() {
-        const result = await requestJson("/retrieval/collections");
+      async listRetrievalCollections(signal) {
+        const result = await requestJson("/retrieval/collections", { signal: signal ?? null });
         return result.collections;
       },
       async createRetrievalCollection(input2) {
@@ -24514,7 +24528,7 @@ var init_client = __esm({
 
 // src/shared/build-info.ts
 init_domain();
-var ECHOES_BUILD_INFO = { appVersion: "4.3.8", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
+var ECHOES_BUILD_INFO = { appVersion: "4.3.9", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
 
 // src/extension/summary/summary-coordinator.ts
 init_summary_prompts();
@@ -24559,14 +24573,13 @@ function resolvedMessageFloor(message, fallbackIndex) {
   }
   return /^\d+$/.test(message.id) ? Number(message.id) : fallbackIndex;
 }
-function matchesCheckpointSwipe(checkpointId, message, checkpointHash) {
+function matchesCheckpointSwipe(floor, message, checkpointHash) {
   if (typeof SillyTavern === "undefined") return false;
   const chat = SillyTavern.getContext?.()?.chat;
   if (!Array.isArray(chat)) return false;
-  const floor = Number(checkpointId);
   if (!Number.isInteger(floor) || floor < 0 || floor >= chat.length) return false;
   const raw2 = chat[floor];
-  if (!raw2) return false;
+  if (!raw2 || hasSwipeTextDrift(raw2)) return false;
   const rawRole = raw2.is_user === true || raw2.role === "user" ? "user" : "assistant";
   if (rawRole !== message.role) return false;
   if (String(raw2.mes ?? raw2.message ?? "").trim() !== message.content) return false;
@@ -24584,7 +24597,7 @@ function inspectCheckpoint(messages2, checkpointId, checkpointHash) {
     if (exact >= 0) {
       const exactMessage = messages2[exact];
       const floor = resolvedMessageFloor(exactMessage, exact);
-      if (checkpointMessageFingerprint(exactMessage) === checkpointHash || matchesCheckpointSwipe(checkpointId, exactMessage, checkpointHash)) {
+      if (checkpointMessageFingerprint(exactMessage) === checkpointHash || matchesCheckpointSwipe(floor, exactMessage, checkpointHash)) {
         return { status: "ok", index: exact, floor };
       }
     }
@@ -24661,6 +24674,14 @@ init_schemas3();
 init_chat_reset_state();
 var WorldbookWriteCoordinator = class {
   chains = /* @__PURE__ */ new Map();
+  runForChat(chatId, operation) {
+    const key2 = `chat:${chatId}`;
+    return this.run(key2, async () => {
+      if (SillyTavern.getContext().chatId !== chatId) throw new Error("The active chat changed before worldbook initialization.");
+      const name = window.TavernHelper.getChatWorldbookName("current");
+      return name && name !== key2 ? this.run(name, () => operation(name)) : operation(name);
+    });
+  }
   run(worldbookName, operation, duringReset = false) {
     const guard = duringReset ? () => {
     } : chatWriteGuard();
@@ -31335,7 +31356,7 @@ function promptIdentity() {
   };
 }
 function applyPromptMacros(value, charName, userName) {
-  return value.replaceAll("{{char}}", charName).replaceAll("{{user}}", userName);
+  return value.replace(/\{\{(char|user)\}\}/g, (_, key2) => key2 === "char" ? charName : userName);
 }
 function wrapPromptContent(tag, content) {
   const text = content.trim();
@@ -31945,10 +31966,10 @@ var MAX_BYTES = 20 * 1024 * 1024;
 var journalKey = (worldbookName, chatId) => `undo:${JSON.stringify([chatId, worldbookName])}`;
 function entryUndoKey(entry) {
   const item = entry.extra?.echoes;
-  if (item?.kind === "row") return `row:${item.rowId}`;
-  if (item?.kind === "summary_slice") return `slice:${item.summaryId}`;
-  if (item?.kind === "summary_batch_overview") return `overview:${item.overview.batch.id}`;
-  if (item?.kind === "summary_stage_overview") return `stage:${item.stage.id}`;
+  if (item?.kind === "row" && item.rowId) return `row:${item.rowId}`;
+  if (item?.kind === "summary_slice" && item.summaryId && item.batch?.id) return `slice:${item.summaryId}`;
+  if (item?.kind === "summary_batch_overview" && item.overview?.batch?.id) return `overview:${item.overview.batch.id}`;
+  if (item?.kind === "summary_stage_overview" && item.stage?.id) return `stage:${item.stage.id}`;
   return void 0;
 }
 function canonicalJson(value) {
@@ -31968,7 +31989,7 @@ function undoFingerprint(entry) {
     if (copy.position) copy.position.order = 0;
     delete copy.enabled;
   }
-  if (item?.kind === "summary_slice") {
+  if (item?.kind === "summary_slice" && item.batch?.id) {
     item.batch.state = item.batch.state === "stale" ? "stale" : "sync_state";
     delete item.batch.updatedAt;
   }
@@ -32186,6 +32207,7 @@ function metadata(entry) {
   }
   if (value.kind === "summary_slice") {
     if (value.version !== 1 && value.version !== 2) return null;
+    if (!value.batch?.id) return null;
     if (value.version === 1) {
       return {
         ...value,
@@ -32325,8 +32347,7 @@ var SummaryWorldbookStore = class {
     const chatId = SillyTavern.getContext().chatId;
     if (!chatId) throw new Error("Open a SillyTavern chat before using summaries.");
     const api = helper();
-    const boundWorldbookName = api.getChatWorldbookName("current");
-    return worldbookWriteCoordinator.run(boundWorldbookName ?? `chat:${chatId}`, async () => {
+    return worldbookWriteCoordinator.runForChat(chatId, async (boundWorldbookName) => {
       signal?.throwIfAborted();
       if (SillyTavern.getContext().chatId !== chatId) {
         throw new Error("The active chat changed before the summary operation started.");
@@ -32442,6 +32463,8 @@ var SummaryWorldbookStore = class {
         if (options.expectedBatchSnapshot !== void 0 && summaryBatchSnapshot(currentState.slices, options.batch.id) !== options.expectedBatchSnapshot) {
           throw new Error("\u603B\u7ED3\u6279\u6B21\u5DF2\u88AB\u7F16\u8F91\u3001\u589E\u52A0\u6216\u5220\u9664\uFF0C\u672A\u8986\u76D6\u65B0\u5185\u5BB9\u3002");
         }
+        await options.beforeCommit?.();
+        options.signal?.throwIfAborted();
         const revision2 = Math.max(0, ...existing.map((slice) => slice.batch.revision)) + 1;
         const createdAt = existing[0]?.batch.createdAt ?? now;
         const parsed = options.candidates.map((candidate) => summarySliceCandidateSchema.parse(candidate));
@@ -32989,8 +33012,8 @@ var SummaryWorldbookStore = class {
       if (record3.kind !== "summary") throw new Error("\u64A4\u9500\u8BB0\u5F55\u7C7B\u578B\u4E0D\u7B26\u3002");
       const changedBatches = new Set(record3.changes.flatMap(({ before, after }) => [before, after].flatMap((entry) => {
         const item = entry?.extra?.echoes;
-        if (item?.kind === "summary_slice") return [item.batch.id];
-        if (item?.kind === "summary_batch_overview") return [item.overview.batch.id];
+        if (item?.kind === "summary_slice" && item.batch?.id) return [item.batch.id];
+        if (item?.kind === "summary_batch_overview" && item.overview?.batch?.id) return [item.overview.batch.id];
         return [];
       })));
       const written = await helper().updateWorldbookWith(worldbookName, async (entries) => {
@@ -33551,7 +33574,7 @@ var CompressionCoordinator = class {
           batchId,
           {
             hiddenByEchoes: false,
-            pinnedVisible: pinVisible
+            pinnedVisible: pinVisible || Boolean(item?.pinnedVisible)
           }
         );
         updates.push({
@@ -33629,8 +33652,7 @@ var CompressionCoordinator = class {
     }
     const expected = await Promise.all(chain.flatMap((coverage) => coverage.slices.map(async (slice) => ({
       batchId: coverage.batch.id,
-      documentId: await summaryRetrievalDocumentId(collectionId, slice.id),
-      contentHash: await summaryRetrievalContentHash(slice)
+      documentId: await summaryRetrievalDocumentId(collectionId, slice.id)
     }))));
     const statuses = [];
     for (let offset = 0; offset < expected.length; offset += 100) {
@@ -33883,8 +33905,7 @@ function overviewReady(state, batch) {
 function firstUnsafeReason(snapshot) {
   const first = snapshot.plan.chain.find((coverage) => snapshot.unsafeReasons.has(coverage.batch.id)) ?? snapshot.plan.chain.find((coverage) => !snapshot.safeBatchIds.has(coverage.batch.id));
   const reason = first ? snapshot.unsafeReasons.get(first.batch.id) ?? "\u7D22\u5F15\u7F3A\u5931\u6216\u5185\u5BB9\u4E0D\u4E00\u81F4" : "\u7D22\u5F15\u7F3A\u5931\u6216\u5185\u5BB9\u4E0D\u4E00\u81F4";
-  const fix = reason === "\u6279\u6B21\u603B\u7ED3\u672A\u5B8C\u6210" ? "\u8BF7\u5728\u603B\u7ED3\u8BB0\u5F55\u4E2D\u91CD\u65B0\u751F\u6210\u8BE5\u6279\u6B21\u603B\u7ED3" : "\u8BF7\u4FEE\u590D\u7D22\u5F15";
-  return `\u6279\u6B21 ${first?.batch.batchNumber ?? "?"}\uFF1A${reason}\u3002\u5DF2\u963B\u6B62\u9690\u85CF\u8FD9\u4E00\u6279\u53CA\u4E4B\u540E\u7684\u6D88\u606F\uFF0C${fix}\u3002`;
+  return `\u6279\u6B21 ${first?.batch.batchNumber ?? "?"}\uFF1A${reason}\u3002\u8BF7\u4FEE\u590D\u7D22\u5F15\u540E\u518D\u9690\u85CF\u8BE5\u6279\u6B21\u3002`;
 }
 
 // src/extension/summary/summary-coordinator.ts
@@ -34203,7 +34224,13 @@ function lenientObject(text, start, budget) {
 function isObject2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
-function parseProviderJsonObject(raw2, label, requiredKey, rules = {}) {
+function parseProviderJsonObject(raw2, label, requiredKey, rules = {}, secrets = []) {
+  const preview2 = (text) => {
+    for (const secret of secrets) {
+      if (secret) text = text.replaceAll(secret, "[REDACTED]");
+    }
+    return text;
+  };
   if (raw2.length > MAX_RESPONSE_CHARACTERS) throw new Error("\u6A21\u578B\u54CD\u5E94\u8D85\u8FC7 JSON \u89E3\u6790\u957F\u5EA6\u9650\u5236\uFF0816 Mi \u5B57\u7B26\uFF09\u3002");
   const cleaned = withoutReasoning(raw2, rules);
   const budget = new ParseBudget(cleaned.length);
@@ -34222,10 +34249,11 @@ function parseProviderJsonObject(raw2, label, requiredKey, rules = {}) {
       return isObject2(candidate) ? candidate : void 0;
     } catch (error62) {
       if (!diagnostic && keyToken && span.includes(keyToken)) {
-        const message2 = error62.message.slice(0, 300);
-        const position = message2.match(/\bposition (\d+)/);
+        const detail = error62.message;
+        const position = detail.match(/\bposition (\d+)/);
+        const message2 = secrets.length ? position?.[0] ?? "Invalid JSON" : detail.slice(0, 300);
         const offset = position ? Number(position[1]) : 0;
-        const excerpt = span.slice(Math.max(0, offset - 30), offset + 30);
+        const excerpt = preview2(span).slice(Math.max(0, offset - 30), offset + 30);
         diagnostic = ` JSON \u89E3\u6790\u5931\u8D25\uFF1A${message2}\uFF1B${position ? "\u9519\u8BEF\u4F4D\u7F6E\u9644\u8FD1" : "\u5BF9\u8C61\u5F00\u5934"}\uFF1A${JSON.stringify(excerpt)}`;
       }
       return void 0;
@@ -34256,7 +34284,7 @@ function parseProviderJsonObject(raw2, label, requiredKey, rules = {}) {
   }
   if (value) return value;
   const message = found && requiredKey ? `${label}\u54CD\u5E94\u4E2D\u7684 JSON \u5BF9\u8C61\u90FD\u7F3A\u5C11 "${requiredKey}" \u5B57\u6BB5\uFF1B\u56DE\u590D\u53EF\u80FD\u88AB\u622A\u65AD\u6216\u683C\u5F0F\u4E0D\u7B26\u3002` : `${label}\u54CD\u5E94\u4E2D\u6CA1\u6709\u627E\u5230\u5B8C\u6574\u7684 JSON \u5BF9\u8C61\uFF1B\u56DE\u590D\u53EF\u80FD\u88AB\u622A\u65AD\u6216\u4E0D\u542B JSON\u3002`;
-  const tailSource = cleaned.trim() ? cleaned : raw2;
+  const tailSource = preview2(cleaned.trim() ? cleaned : raw2);
   throw new Error(`${message} \u56DE\u590D\u957F\u5EA6\uFF1A${raw2.length} \u5B57\u7B26\uFF1B\u56DE\u590D\u672B\u5C3E\uFF08\u6700\u591A 200 \u5B57\u7B26\uFF09\uFF1A${tailSource.slice(-200).replace(/\s+/g, " ").trim()}${diagnostic}`);
 }
 
@@ -34400,7 +34428,7 @@ var taskRules = {
 };
 function needsBusinessWorker(request) {
   if (request.task === "preview") return true;
-  const rules = request.args.at(-1);
+  const rules = request.task === "provider" ? request.args[3] : request.args.at(-1);
   return !!rules && typeof rules === "object" && taskRules[request.task].some((id) => Object.hasOwn(rules, id));
 }
 function executeBusinessTask(request) {
@@ -35268,6 +35296,7 @@ function classifyTaskFailure(error62, depth = 0) {
   }
   if (error62 instanceof EchoesRequestError) {
     const { status, network, timedOut, submission } = error62.details;
+    if (submission && status === 504) return "ambiguous";
     if (status !== void 0) return status >= 500 || status === 429 ? "safe" : "manual";
     if (network || timedOut) return submission ? "ambiguous" : "safe";
     return "manual";
@@ -35409,7 +35438,7 @@ var TaskHealthMonitor = class {
     const handler = this.handlers.get(kind);
     if (!handler || this.retrying.has(key2) || !isJobRecoveryChatCurrent(chatId)) return;
     const record3 = this.items.get(key2);
-    if (automatic && (!record3 || !this.canRetry(record3))) return;
+    if (automatic && (!record3 || !this.canAutoRetry(record3))) return;
     this.clearTimer(key2);
     const allowResend = !record3 || record3.category === "safe" || record3.category === "ambiguous" && (!automatic || getSettings().taskHealth.retryAmbiguous);
     const onResend = async () => {
@@ -35460,13 +35489,16 @@ var TaskHealthMonitor = class {
       const due = chatLength() - (this.probedAt.get(probeKey) ?? -Infinity) >= 5;
       if (probe && (!record3 || record3.lag) && due) {
         this.probedAt.set(probeKey, chatLength());
-        let lag = null;
+        let lag;
         try {
           lag = (await probe()).lag;
         } catch (error62) {
           console.warn(`[Echoes] ${kind} lag check failed.`, error62);
+          continue;
         }
         if (SillyTavern.getContext().chatId !== chatId || isChatReset(chatId)) return;
+        record3 = this.items.get(key2);
+        if (record3 && !record3.lag) continue;
         if (lag && lag.behind >= settings.lagThreshold) {
           await this.put(kind, chatId, lag.message, lag.category, true);
         } else if (record3?.lag) {
@@ -35502,18 +35534,18 @@ var TaskHealthMonitor = class {
     }
     return result;
   }
-  canRetry(record3) {
+  canAutoRetry(record3) {
     if (isChatReset(record3.chatId)) return false;
     const settings = getSettings().taskHealth;
     if (!settings.autoRetry || SillyTavern.getContext().chatId !== record3.chatId) return false;
+    if (record3.retries.filter((time3) => Date.now() - Date.parse(time3) < HOUR).length >= MAX_RETRIES_PER_HOUR) return false;
     if (record3.category === "ambiguous") return settings.retryAmbiguous && !record3.ambiguousRetried;
-    if (record3.category !== "safe") return false;
-    return record3.retries.filter((time3) => Date.now() - Date.parse(time3) < HOUR).length < MAX_RETRIES_PER_HOUR;
+    return record3.category === "safe";
   }
   schedule(record3) {
     const key2 = recordKey(record3.kind, record3.chatId);
     this.clearTimer(key2);
-    if (!this.canRetry(record3)) return;
+    if (!this.canAutoRetry(record3)) return;
     const delay = record3.category === "ambiguous" ? AMBIGUOUS_DELAY : SAFE_DELAYS[record3.retries.length];
     if (delay === void 0) return;
     this.timers.set(key2, setTimeout(() => {
@@ -35608,6 +35640,19 @@ function defaultDecision(decision) {
 function backgroundDecision() {
   return Promise.resolve(false);
 }
+async function consumeResend(permission) {
+  if (!permission) return;
+  await permission.onResend?.();
+  delete permission.onResend;
+  if (permission.mode === "automatic") permission.allowAmbiguousResend = false;
+}
+async function checkAutomaticEmbedding(documents, permission) {
+  if (!documents.length || permission?.mode !== "automatic" || permission.allowAmbiguousResend) return;
+  const statuses = await echoesApi.retrievalDocumentStatus(documents.map((document2) => document2.documentId));
+  if (statuses.documents.some((document2) => document2.vectorState === "ambiguous")) {
+    throw new TaskFailureError("\u5411\u91CF\u6587\u6863\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u672A\u81EA\u52A8\u91CD\u53D1\u3002", "ambiguous");
+  }
+}
 var SummaryCoordinator = class {
   store = new SummaryWorldbookStore();
   compression = new CompressionCoordinator(this.store);
@@ -35669,6 +35714,7 @@ var SummaryCoordinator = class {
         batch: draft.batch,
         candidates: draft.candidates,
         writeMode: "rebuild",
+        beforeCommit: () => this.assertCurrentSourceUnchanged(state, draft.batch),
         advanceCheckpoint: summaryAdvancesCheckpoint(draft.batch, state.catalog, currentChatMessages()),
         expectedBatchSnapshot: expectedSnapshot,
         expectedCheckpoint: state.catalog.lastCommittedMessageId ?? null,
@@ -35935,11 +35981,12 @@ var SummaryCoordinator = class {
     this.pausedAutomatic.add(state.catalog.chatId);
     this.rerunAutomatic.delete(state.catalog.chatId);
     await clearSummaryDraft(state, draft);
+    await taskHealth.succeed("summary", state.catalog.chatId);
     this.supplements.delete(state.catalog.chatId);
     if (draft?.mode === "rebuild") this.rebuildConflicts.delete(`${state.catalog.namespaceId}:${draft.batch.id}`);
     return true;
   }
-  resumeRecovery() {
+  resumeRecovery(decide = defaultDecision) {
     const chatId = SillyTavern.getContext().chatId;
     if (!chatId) return Promise.reject(new Error("\u8BF7\u5148\u9009\u62E9\u804A\u5929\u3002"));
     return this.startRun(chatId, async (signal) => {
@@ -35961,7 +36008,7 @@ var SummaryCoordinator = class {
             state,
             draft.batch,
             messages2,
-            defaultDecision,
+            decide,
             signal,
             () => {
             },
@@ -35977,11 +36024,11 @@ var SummaryCoordinator = class {
           });
           return state;
         }
-        return await this.generate(state, draft.batch, messages2, defaultDecision, draft.advanceCheckpoint, draft.mode, signal);
+        return await this.generate(state, draft.batch, messages2, decide, draft.advanceCheckpoint, draft.mode, signal);
       } finally {
         this.resumingDrafts.delete(chatId);
       }
-    }, defaultDecision);
+    }, decide);
   }
   deferIntegrityCheck() {
     const chatId = SillyTavern.getContext().chatId;
@@ -36129,16 +36176,17 @@ var SummaryCoordinator = class {
     let state = await this.load();
     if (!isCurrent() || state.catalog.chatId !== chatId) return;
     const hasDraft = await readSummaryDraft(state);
-    if (!isCurrent()) return;
+    if (!isCurrent() || this.isRunning(chatId) || options.automatic && !options.allowResend) return;
+    const decide = options.automatic ? backgroundDecision : defaultDecision;
+    const permission = {
+      mode: options.automatic ? "automatic" : "manual",
+      allowAmbiguousResend: Boolean(options.allowResend && options.allowAmbiguousResend),
+      onResend: options.onResend
+    };
     if (hasDraft) {
-      if (options.automatic && !options.allowResend) return;
-      if (options.allowResend) this.resendPermission.set(chatId, {
-        mode: options.automatic ? "automatic" : "manual",
-        allowAmbiguousResend: Boolean(options.allowAmbiguousResend),
-        onResend: options.onResend
-      });
+      if (options.allowResend) this.resendPermission.set(chatId, permission);
       try {
-        await this.resumeRecovery();
+        await this.resumeRecovery(decide);
       } finally {
         this.resendPermission.delete(chatId);
       }
@@ -36147,20 +36195,11 @@ var SummaryCoordinator = class {
       if (!isCurrent() || state.catalog.chatId !== chatId || await readSummaryDraft(state)) return;
       if (!isCurrent()) return;
     }
-    if (!state.catalog.autoRun) {
-      if (options.automatic) return;
-      await this.setAutoRun(true);
-      if (!isCurrent()) return;
-    }
-    const decide = options.automatic ? backgroundDecision : defaultDecision;
-    await this.startRun(
-      chatId,
-      (signal) => this.performAutomatic(chatId, decide, signal, true, options.automatic),
-      decide
-    );
+    if (options.automatic && !state.catalog.autoRun) return;
+    await this.startRun(chatId, (signal) => this.performAutomatic(chatId, decide, signal, true, permission), decide);
   }
   /** Re-runs index sync and batch overviews that an interrupted or failed run left unfinished. */
-  async catchUpCommittedBatches(initial, decide, signal) {
+  async catchUpCommittedBatches(initial, decide, signal, permission) {
     let state = initial;
     const own2 = (slice) => slice.batch.state !== "stale" && slice.batch.source?.kind !== "imported" && slice.batch.purpose !== "supplement";
     const failures = [];
@@ -36173,7 +36212,7 @@ var SummaryCoordinator = class {
     const unsynced = getSettings().summary.embeddingGroupId ? state.slices.filter((slice) => own2(slice) && slice.batch.state !== "ready") : [];
     if (!this.finishCurrent.has(state.catalog.chatId) && (unsynced.length || state.catalog.pendingRetrievalDeletes.length)) {
       try {
-        state = await this.syncSlices(state, unsynced, state.catalog.pendingRetrievalDeletes, decide, signal);
+        state = await this.syncSlices(state, unsynced, state.catalog.pendingRetrievalDeletes, decide, signal, false, permission);
       } catch (error62) {
         record3("\u8865\u9F50\u7D22\u5F15\u5931\u8D25", error62);
         state = await this.store.inspect(state.worldbookName);
@@ -36188,7 +36227,7 @@ var SummaryCoordinator = class {
       signal.throwIfAborted();
       try {
         const byId = new Map(currentChatMessages().map((message) => [message.id, message]));
-        state = await this.generateBatchOverview(state, batch.id, batch.messageIds.map((id) => byId.get(id)), decide, signal);
+        state = await this.generateBatchOverview(state, batch.id, batch.messageIds.map((id) => byId.get(id)), decide, signal, void 0, permission);
         completed += 1;
       } catch (error62) {
         record3(`\u8865\u9F50\u6279\u6B21 ${batch.batchNumber} \u7684\u6279\u6B21\u603B\u7ED3\u5931\u8D25`, error62);
@@ -36207,7 +36246,9 @@ ${failures.join("\n")}`,
     if (unsynced.length || completed) this.emitProgress(state);
     return { state, complete: completed === targets.length && !this.finishCurrent.has(state.catalog.chatId) };
   }
-  async performAutomatic(lockedChatId, decide, signal, explicitCheck = false, quiet = false) {
+  async performAutomatic(lockedChatId, decide, signal, explicitCheck = false, permission) {
+    const quiet = permission?.mode === "automatic";
+    const oneShot = permission?.mode === "manual";
     if (SillyTavern.getContext().chatId !== lockedChatId) return null;
     let state = await this.applyIntegrityCheck(void 0, signal);
     if (state.catalog.chatId !== lockedChatId) {
@@ -36219,16 +36260,22 @@ ${failures.join("\n")}`,
       if (SillyTavern.getContext().chatId !== lockedChatId || window.TavernHelper?.getChatWorldbookName("current") !== state.worldbookName) {
         throw new Error("\u804A\u5929\u6216\u4E16\u754C\u4E66\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5\u3002");
       }
-      if (!state.catalog.autoRun) throw new Error("\u81EA\u52A8\u603B\u7ED3\u5DF2\u5173\u95ED\uFF0C\u8BF7\u5148\u5F00\u542F\u81EA\u52A8\u603B\u7ED3\uFF0C\u6216\u4F7F\u7528\u624B\u52A8\u603B\u7ED3\u3002");
+      if (!state.catalog.autoRun && !oneShot) throw new Error("\u81EA\u52A8\u603B\u7ED3\u5DF2\u5173\u95ED\uFF0C\u8BF7\u5148\u5F00\u542F\u81EA\u52A8\u603B\u7ED3\uFF0C\u6216\u4F7F\u7528\u624B\u52A8\u603B\u7ED3\u3002");
       if (await readSummaryDraft(state)) throw new Error("\u5B58\u5728\u672A\u5B8C\u6210\u7684\u603B\u7ED3\u8349\u7A3F\uFF0C\u8BF7\u660E\u786E\u9009\u62E9\u6062\u590D\u6216\u653E\u5F03\uFF1B\u6CA1\u6709\u542F\u52A8\u65B0\u8BF7\u6C42\u3002");
       if (this.finishCurrent.has(lockedChatId)) return state;
       this.pausedAutomatic.delete(lockedChatId);
+    } else {
+      await taskHealth.ensureLoaded(lockedChatId);
+      if (taskHealth.records(lockedChatId).some((record3) => record3.kind === "summary" && !record3.lag)) {
+        this.pausedAutomatic.add(lockedChatId);
+      }
+      permission = { mode: "automatic", allowAmbiguousResend: false };
     }
-    if (!state.catalog.autoRun || this.pausedAutomatic.has(lockedChatId) || await readSummaryDraft(state)) {
+    if (!state.catalog.autoRun && !oneShot || this.pausedAutomatic.has(lockedChatId) || await readSummaryDraft(state)) {
       await this.compression.reconcile(state);
       return state;
     }
-    const caughtUp = await this.catchUpCommittedBatches(state, decide, signal);
+    const caughtUp = await this.catchUpCommittedBatches(state, decide, signal, permission);
     state = caughtUp.state;
     if (!caughtUp.complete) {
       await this.compression.reconcile(state);
@@ -36238,7 +36285,7 @@ ${failures.join("\n")}`,
     while (SillyTavern.getContext().chatId === lockedChatId) {
       signal.throwIfAborted();
       state = await this.store.inspect(state.worldbookName);
-      if (!state.catalog.autoRun || this.pausedAutomatic.has(lockedChatId)) break;
+      if (!state.catalog.autoRun && !oneShot || this.pausedAutomatic.has(lockedChatId)) break;
       const candidate = await automaticSummaryBatch(
         currentChatMessages(),
         state.catalog,
@@ -36553,6 +36600,7 @@ ${failures.join("\n")}`,
         candidates,
         advanceCheckpoint: false,
         expectedCheckpoint: state.catalog.lastCommittedMessageId ?? null,
+        beforeCommit: () => this.assertCurrentSourceUnchanged(state, batch),
         expectedNextBatchNumber: state.catalog.nextBatchNumber,
         signal
       });
@@ -36619,14 +36667,28 @@ ${failures.join("\n")}`,
     }, defaultDecision);
   }
   async setNextBatchNumber(batchNumber) {
-    const state = await this.load();
-    return this.store.setNextBatchNumber(state.worldbookName, batchNumber);
+    const chatId = SillyTavern.getContext().chatId;
+    if (!chatId) throw new Error("\u8BF7\u5148\u9009\u62E9\u804A\u5929\u3002");
+    return await this.startRun(chatId, async (signal) => {
+      const state = await this.load(signal);
+      signal.throwIfAborted();
+      return this.store.setNextBatchNumber(state.worldbookName, batchNumber);
+    }, defaultDecision, false);
   }
-  async resetFrom(batchNumber, expectedSnapshot) {
-    const state = await this.load();
-    if (expectedSnapshot !== void 0 && summaryResetSnapshot(state) !== expectedSnapshot) throw new Error("\u91CD\u7F6E\u8303\u56F4\u6216\u804A\u5929\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8\u3002");
-    const updated = await this.store.resetFrom(state.worldbookName, batchNumber, expectedSnapshot);
-    return this.syncSlices(updated, [], updated.catalog.pendingRetrievalDeletes);
+  async resetFrom(batchNumber, expectedSnapshot, restoreVisible = false) {
+    const chatId = SillyTavern.getContext().chatId;
+    if (!chatId) throw new Error("\u8BF7\u5148\u9009\u62E9\u804A\u5929\u3002");
+    return await this.startRun(chatId, async (signal) => {
+      const state = await this.load(signal);
+      if (expectedSnapshot !== void 0 && summaryResetSnapshot(state) !== expectedSnapshot) throw new Error("\u91CD\u7F6E\u8303\u56F4\u6216\u804A\u5929\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8\u3002");
+      if (restoreVisible) {
+        const affected = summarySuffix(state.slices, batchNumber, currentChatMessages());
+        await this.compression.restoreBatch(state, [...new Set(affected.map((slice) => slice.batch.id))]);
+      }
+      signal.throwIfAborted();
+      const updated = await this.store.resetFrom(state.worldbookName, batchNumber, expectedSnapshot);
+      return this.syncSlices(updated, [], updated.catalog.pendingRetrievalDeletes, defaultDecision, signal);
+    }, defaultDecision, false);
   }
   async repairIndex(decide = defaultDecision) {
     const chatId = SillyTavern.getContext().chatId;
@@ -36773,6 +36835,7 @@ ${failures.join("\n")}`,
       expectedCheckpoint: state.catalog.lastCommittedMessageId ?? null,
       expectedNextBatchNumber: state.catalog.nextBatchNumber,
       expectedBatchSnapshot: summaryBatchSnapshot(state.slices, batch.id),
+      beforeCommit: () => this.assertCurrentSourceUnchanged(state, batch),
       signal
     }).catch((error62) => {
       if (writeMode === "rebuild" && !signal.aborted) {
@@ -36978,8 +37041,11 @@ ${failures.join("\n")}`,
     this.emitProgress(updated);
     return updated;
   }
-  async generateBatchOverview(initial, batchId, messages2, decide, signal, undoId) {
+  async generateBatchOverview(initial, batchId, messages2, decide, signal, undoId, permission) {
     signal.throwIfAborted();
+    if (permission?.mode === "automatic" && !permission.allowAmbiguousResend && initial.batchOverviews?.some((item) => item.batch.id === batchId && item.state === "ambiguous")) {
+      throw new TaskFailureError("\u6279\u6B21\u603B\u7ED3\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u672A\u81EA\u52A8\u91CD\u53D1\u3002", "ambiguous");
+    }
     const batch = initial.slices.find((slice) => slice.batch.id === batchId).batch;
     await this.assertCurrentSourceUnchanged(initial, batch);
     const state = await this.store.saveBatchOverview(initial, batchId, { state: "pending" }, signal, undoId);
@@ -37012,6 +37078,7 @@ ${failures.join("\n")}`,
       let result;
       while (true) {
         await assertOverviewCurrent();
+        await consumeResend(permission);
         result = (await this.trackedJob(state.catalog.chatId, () => echoesApi.startBatchOverview(request), signal)).result;
         if (!result.decisionRequired) break;
         await assertOverviewCurrent();
@@ -37033,7 +37100,8 @@ ${failures.join("\n")}`,
     } catch (error62) {
       const message = signal.aborted ? "\u6279\u6B21\u603B\u7ED3\u5DF2\u505C\u6B62\uFF1B\u5DF2\u5B8C\u6210\u5207\u7247\u4FDD\u7559\u3002" : `\u6279\u6B21\u603B\u7ED3\u5931\u8D25\uFF1B\u5DF2\u5B8C\u6210\u5207\u7247\u4FDD\u7559\uFF0C\u53EF\u5355\u72EC\u91CD\u8BD5\u3002${error62 instanceof Error ? error62.message : String(error62)}`;
       try {
-        this.emitProgress(await this.store.saveBatchOverview(state, batchId, { state: "failed", error: message.slice(0, 2e3) }, void 0, undoId));
+        const failureState = classifyTaskFailure(error62) === "ambiguous" ? "ambiguous" : "failed";
+        this.emitProgress(await this.store.saveBatchOverview(state, batchId, { state: failureState, error: message.slice(0, 2e3) }, void 0, undoId));
       } catch (saveError) {
         console.warn("[Echoes] Could not save batch summary failure state.", saveError);
       }
@@ -37078,7 +37146,7 @@ ${failures.join("\n")}`,
     if (draft) {
       if (!this.resumingDrafts.has(state.catalog.chatId)) throw new Error("\u5B58\u5728\u672A\u5B8C\u6210\u7684\u603B\u7ED3\u8BB0\u5F55\uFF0C\u8BF7\u5728\u603B\u7ED3\u4EFB\u52A1\u9875\u660E\u786E\u9009\u62E9\u7EE7\u7EED\u6216\u653E\u5F03\u3002");
       if (draft.fingerprint !== fingerprint || draft.batch.sourceHash !== batch.sourceHash || draft.mode !== mode) {
-        throw new Error("\u63D0\u793A\u8BCD\u3001\u80CC\u666F\u3001\u6E05\u6D17\u89C4\u5219\u3001\u7AEF\u70B9\u914D\u7F6E\u6216\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u5DF2\u5B8C\u6210\u7ED3\u679C\u4E0D\u80FD\u4E0E\u65B0\u8F93\u5165\u6DF7\u7528\u3002\u6062\u590D\u8349\u7A3F\u4ECD\u4FDD\u7559\u3002");
+        throw new Error("\u63D0\u793A\u8BCD\u3001\u80CC\u666F\u3001\u6E05\u6D17\u89C4\u5219\u6216\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u5DF2\u5B8C\u6210\u7ED3\u679C\u4E0D\u80FD\u4E0E\u65B0\u8F93\u5165\u6DF7\u7528\u3002\u6062\u590D\u8349\u7A3F\u4ECD\u4FDD\u7559\u3002");
       }
     } else {
       draft = {
@@ -37154,7 +37222,7 @@ ${previous.error?.message ?? previous.message}
             const remaining = part.jobId ? void 0 : remainingDraftBudget(draft, getSettings().taskBudget);
             const request = { ...initial, ...part.resumeAfterEndpointId ? { resumeAfterEndpointId: part.resumeAfterEndpointId } : {} };
             if (!part.jobId) {
-              await resendPermission?.onResend?.();
+              await consumeResend(resendPermission);
               part.submitting = true;
               await saveSummaryDraft(draft);
             }
@@ -37217,7 +37285,7 @@ ${previous.error?.message ?? previous.message}
       });
     });
   }
-  async syncSlices(initialState, slices, deletedSliceIds, decide = defaultDecision, signal, textOnly = false) {
+  async syncSlices(initialState, slices, deletedSliceIds, decide = defaultDecision, signal, textOnly = false, permission) {
     const settings = getSettings();
     signal?.throwIfAborted();
     if (slices.length === 0 && deletedSliceIds.length === 0) return initialState;
@@ -37230,7 +37298,10 @@ ${previous.error?.message ?? previous.message}
       return state2;
     }
     const previousCollectionId = initialState.catalog.retrievalCollectionId;
-    const ensured = embeddingGroup ? await this.ensureCollection(initialState, embeddingGroup.id, decide, signal) : { state: initialState, recreated: false };
+    if (embeddingGroup && permission?.mode === "automatic" && !permission.allowAmbiguousResend && slices.some((slice) => slice.batch.state === "ambiguous")) {
+      throw new TaskFailureError("\u5411\u91CF\u540C\u6B65\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u672A\u81EA\u52A8\u91CD\u53D1\u3002", "ambiguous");
+    }
+    const ensured = embeddingGroup ? await this.ensureCollection(initialState, embeddingGroup.id, decide, signal, permission) : { state: initialState, recreated: false };
     let state = ensured.state;
     const collectionId = state.catalog.retrievalCollectionId;
     const collectionChanged = collectionId !== previousCollectionId;
@@ -37252,7 +37323,8 @@ ${previous.error?.message ?? previous.message}
           deletedSliceIds.slice(index * 1e3, (index + 1) * 1e3),
           decide,
           signal,
-          textOnly
+          textOnly,
+          permission
         );
       }
       return state;
@@ -37261,11 +37333,13 @@ ${previous.error?.message ?? previous.message}
     const contentHashes = await Promise.all(targetSlices.map(summaryRetrievalContentHash));
     const syncBaseline = state;
     const deleteDocumentIds = await Promise.all(deletedSliceIds.map((id) => summaryRetrievalDocumentId(collectionId, id)));
+    if (embeddingGroup) await checkAutomaticEmbedding(documents, permission);
     let resumeAfterEndpointId;
     let result;
     try {
       while (true) {
         signal?.throwIfAborted();
+        if (embeddingGroup && documents.length) await consumeResend(permission);
         const start = () => echoesApi.syncRetrievalDocuments({
           documents,
           deleteDocumentIds,
@@ -37281,8 +37355,9 @@ ${previous.error?.message ?? previous.message}
       }
     } catch (error62) {
       if (signal?.aborted) throw error62;
+      const failureState = classifyTaskFailure(error62) === "ambiguous" ? "ambiguous" : "failed";
       for (const slice of targetSlices) {
-        state = await this.store.markSliceSyncState(syncBaseline, slice, "failed");
+        state = await this.store.markSliceSyncState(syncBaseline, slice, failureState);
       }
       throw error62;
     }
@@ -37314,7 +37389,7 @@ ${previous.error?.message ?? previous.message}
     }
     return state;
   }
-  async ensureCollection(state, embeddingGroupId, decide = defaultDecision, signal) {
+  async ensureCollection(state, embeddingGroupId, decide = defaultDecision, signal, permission) {
     const group = getSettings().retrieval.embeddingGroups.find((candidate) => candidate.id === embeddingGroupId);
     let missingBoundCollection = false;
     if (state.catalog.retrievalCollectionId && state.catalog.retrievalEmbeddingSpaceId === group.embeddingSpaceId) {
@@ -37326,7 +37401,7 @@ ${previous.error?.message ?? previous.message}
       missingBoundCollection = true;
     }
     if (state.catalog.retrievalCollectionId && !missingBoundCollection) {
-      return { state: await this.migrateState(state, group, decide, signal ?? new AbortController().signal), recreated: false };
+      return { state: await this.migrateState(state, group, decide, signal ?? new AbortController().signal, permission), recreated: false };
     }
     const digest = await sha256Hex(`${state.catalog.namespaceId}\0${group.embeddingSpaceId}`);
     const collectionId = state.catalog.retrievalCollectionId ?? `summary_${digest.slice(0, 48)}`;
@@ -37376,7 +37451,7 @@ ${previous.error?.message ?? previous.message}
       return this.migrateState(state, structuredClone(group), defaultDecision, signal);
     }, defaultDecision);
   }
-  async migrateState(state, group, decide, signal) {
+  async migrateState(state, group, decide, signal, permission) {
     const guard = () => {
       signal.throwIfAborted();
       if (SillyTavern.getContext().chatId !== state.catalog.chatId || window.TavernHelper?.getChatWorldbookName("current") !== state.worldbookName) {
@@ -37405,9 +37480,11 @@ ${previous.error?.message ?? previous.message}
       guard();
       const batch = slices.slice(offset, offset + 50);
       const documents = await Promise.all(batch.map((s) => summaryRetrievalDocument(collectionId, s, state.catalog.chatId)));
+      await checkAutomaticEmbedding(documents, permission);
       let resumeAfterEndpointId;
       while (true) {
         guard();
+        await consumeResend(permission);
         const result = (await this.trackedJob(state.catalog.chatId, () => echoesApi.syncRetrievalDocuments({
           documents,
           deleteDocumentIds: [],
@@ -37521,7 +37598,7 @@ var MemorySchemaBackfillRequiredError = class extends Error {
 function checkRequiredColumnBackfill(columns, rows) {
   const empty2 = (value) => value === void 0 || value === null || value === "";
   const missing = columns.filter((column) => column.required && empty2(column.defaultValue)).flatMap((column) => {
-    const affected = rows.filter((row) => empty2(row.values[column.id]));
+    const affected = rows.filter((row) => !Object.hasOwn(row.values, column.id) || empty2(row.values[column.id]));
     return affected.length ? [{ column, count: affected.length, rowNames: affected.slice(0, 5).map((row) => row.dataName) }] : [];
   });
   if (missing.length) throw new MemorySchemaBackfillRequiredError(missing);
@@ -37549,6 +37626,7 @@ function extractionProviderMessages(request, aliases) {
 }
 function extractionRowReferences(rows) {
   const storedIds = new Set(rows.map((row) => row.id));
+  if (storedIds.size !== rows.length) throw new Error("Duplicate extraction rowId.");
   const references2 = /* @__PURE__ */ new Map();
   let index = 1;
   for (const row of rows) {
@@ -37851,15 +37929,33 @@ function validateAliases(rows, row, types2, previousRow, explicitNames) {
   });
   if (conflict) throw new Error(`\u540D\u79F0\u6216\u522B\u540D\u4E0E\u540C\u8868\u6761\u76EE\u300C${conflict.dataName}\u300D\u51B2\u7A81\uFF0C\u8BF7\u4F7F\u7528\u53EF\u533A\u5206\u7684\u540D\u79F0\uFF1B\u4E0D\u4F1A\u81EA\u52A8\u5408\u5E76\u3002`);
 }
+function duplicateRowIds(entries) {
+  const seen = /* @__PURE__ */ new Set();
+  const duplicates = /* @__PURE__ */ new Set();
+  for (const entry of entries) {
+    const metadata3 = echoesMetadata(entry);
+    if (metadata3?.kind !== "row") continue;
+    if (seen.has(metadata3.rowId)) duplicates.add(metadata3.rowId);
+    seen.add(metadata3.rowId);
+  }
+  return duplicates;
+}
+function assertUniqueTargets(entries, targets) {
+  const duplicates = duplicateRowIds(entries);
+  for (const id of targets) {
+    if (duplicates.has(id)) throw new Error(`\u4E16\u754C\u4E66\u6761\u76EE rowId \u91CD\u590D\uFF0C\u65E0\u6CD5\u786E\u5B9A\u4FEE\u6539\u76EE\u6807\uFF1A${id}`);
+  }
+}
 function applyOperationsToEntries(entries, catalog, operations, sourceBase) {
   const summary = { added: 0, updated: 0, deleted: 0 };
   const typeById = new Map(catalog.types.filter((type) => type.enabled).map((type) => [type.id, type]));
   const rows = [];
   const entryByRowId = /* @__PURE__ */ new Map();
   const corruptRowIds = /* @__PURE__ */ new Map();
+  const duplicates = duplicateRowIds(entries);
   for (const entry of entries) {
     const metadata3 = echoesMetadata(entry);
-    if (metadata3?.kind !== "row") continue;
+    if (metadata3?.kind !== "row" || duplicates.has(metadata3.rowId)) continue;
     const type = typeById.get(metadata3.typeId);
     if (!type) continue;
     try {
@@ -37906,6 +38002,7 @@ function applyOperationsToEntries(entries, catalog, operations, sourceBase) {
       summary.added += 1;
       continue;
     }
+    if (duplicates.has(operation.rowId)) throw new Error(`\u4E16\u754C\u4E66\u6761\u76EE rowId \u91CD\u590D\uFF0C\u65E0\u6CD5\u786E\u5B9A\u4FEE\u6539\u76EE\u6807\uFF1A${operation.rowId}`);
     const entry = entryByRowId.get(operation.rowId);
     const rowIndex = rows.findIndex((row) => row.id === operation.rowId);
     const current = rowIndex >= 0 ? rows[rowIndex] : void 0;
@@ -38076,6 +38173,7 @@ var WorldbookMemoryStore = class {
     const input2 = memoryRowInputSchema.parse(rawInput);
     return this.enqueue(async (target) => {
       const { worldbookName, entries } = await this.ensureCurrentCatalog(target);
+      if (rowId) assertUniqueTargets(entries, [rowId]);
       const state = this.stateFromEntries(worldbookName, entries);
       const type = state.catalog.types.find((candidate) => candidate.id === typeId);
       if (!type) throw new Error("Memory type not found.");
@@ -38120,6 +38218,7 @@ var WorldbookMemoryStore = class {
       }
       let saved = null;
       await requiredHelper2().updateWorldbookWith(worldbookName, (entries2) => {
+        assertUniqueTargets(entries2, [rowId]);
         const before = structuredClone(entries2.filter((entry2) => entry2.extra?.echoes?.kind === "row"));
         const entry = entries2.find((candidate) => {
           const metadata4 = echoesMetadata(candidate);
@@ -38155,6 +38254,7 @@ var WorldbookMemoryStore = class {
   }
   async reclassifyRow(expected, targetTypeId, targetVersion, content) {
     await this.mutate((entries, catalog) => {
+      assertUniqueTargets(entries, [expected.id]);
       const sourceType = catalog.types.find((type) => type.id === expected.typeId);
       const targetType = catalog.types.find((type) => type.id === targetTypeId);
       if (!sourceType || !targetType || targetType.version !== targetVersion) {
@@ -38192,6 +38292,7 @@ var WorldbookMemoryStore = class {
   }
   async deleteRow(rowId) {
     await this.mutate((entries) => {
+      assertUniqueTargets(entries, [rowId]);
       const index = entries.findIndex((entry) => {
         const metadata3 = echoesMetadata(entry);
         return metadata3?.kind === "row" && metadata3.rowId === rowId;
@@ -38205,6 +38306,7 @@ var WorldbookMemoryStore = class {
     if (targets.size === 0) return 0;
     let deleted = 0;
     await this.mutate((entries) => {
+      assertUniqueTargets(entries, targets);
       for (let index = entries.length - 1; index >= 0; index -= 1) {
         const metadata3 = echoesMetadata(entries[index]);
         if (metadata3?.kind !== "row" || !targets.has(metadata3.rowId)) continue;
@@ -38237,7 +38339,17 @@ var WorldbookMemoryStore = class {
     });
   }
   async relocateCheckpoint(messageId) {
+    const chatId = SillyTavern.getContext().chatId;
+    const fingerprint = () => {
+      if (messageId === null) return null;
+      const message = indexedChatMessages().find((entry) => entry.message.id === messageId)?.message;
+      return message ? checkpointMessageFingerprint(message) : void 0;
+    };
+    const hash2 = fingerprint();
     await this.mutate((_entries, catalog) => {
+      if (catalog.chatId !== chatId || SillyTavern.getContext().chatId !== chatId || fingerprint() !== hash2) {
+        throw new Error("\u804A\u5929\u6216\u68C0\u67E5\u70B9\u6D88\u606F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u68C0\u67E5\u70B9\u3002");
+      }
       updateCheckpoint(catalog, messageId);
     });
   }
@@ -38320,6 +38432,7 @@ var WorldbookMemoryStore = class {
     });
   }
   async importTables(tables, policy) {
+    if (!["copy", "skip", "overwrite"].includes(policy)) throw new Error("\u65E0\u6548\u7684\u5BFC\u5165\u51B2\u7A81\u7B56\u7565\u3002");
     return this.enqueue(async (target) => {
       const { worldbookName } = await this.ensureCurrentCatalog(target);
       const now = (/* @__PURE__ */ new Date()).toISOString();
@@ -38492,10 +38605,12 @@ var WorldbookMemoryStore = class {
   stateFromEntries(worldbookName, entries, catalog = catalogFromEntries(entries).catalog) {
     const typeById = new Map(catalog.types.map((type) => [type.id, type]));
     const rows = [];
-    const issues = [];
+    const duplicates = duplicateRowIds(entries);
+    const issues = [...duplicates].map((id) => `\u4E16\u754C\u4E66\u6761\u76EE rowId \u91CD\u590D\uFF0C\u5DF2\u8DF3\u8FC7\u51B2\u7A81\u6761\u76EE\uFF1A${id}`);
+    for (const issue2 of issues) console.warn(`[Echoes] ${issue2}`);
     for (const entry of entries) {
       const metadata3 = echoesMetadata(entry);
-      if (metadata3?.kind !== "row") continue;
+      if (metadata3?.kind !== "row" || duplicates.has(metadata3.rowId)) continue;
       const type = typeById.get(metadata3.typeId);
       if (!type) {
         issues.push(`${entry.name}: unknown memory type ${metadata3.typeId}`);
@@ -38552,9 +38667,7 @@ var WorldbookMemoryStore = class {
   enqueue(operation) {
     const chatId = SillyTavern.getContext().chatId;
     if (!chatId) return Promise.reject(new Error("Open a SillyTavern chat before using structured memory."));
-    const worldbookName = requiredHelper2().getChatWorldbookName("current");
-    const lockKey = worldbookName ?? `chat:${chatId}`;
-    return worldbookWriteCoordinator.run(lockKey, async () => {
+    return worldbookWriteCoordinator.runForChat(chatId, async (worldbookName) => {
       this.assertCurrentChat(chatId);
       return operation({ chatId, worldbookName });
     });
@@ -38873,6 +38986,7 @@ async function evaluateExtractionOperations(rawOperations, options) {
     try {
       let effective = operation;
       const targetType = types2.get(effective.typeId);
+      if (!targetType) throw new Error(`Operation references an unavailable type: ${effective.typeId}`);
       const existingRow = effective.action !== "add" ? simulatedRows.find((row) => row.id === effective.rowId) : void 0;
       const nextStatus = effective.action === "add" ? effective.status : effective.action === "update" ? effective.changes.status : void 0;
       if (!manual && nextStatus === "permanent" && targetType && targetType.defaultStatus !== "permanent" && existingRow?.status !== "permanent") {
@@ -38917,7 +39031,7 @@ async function evaluateExtractionOperations(rawOperations, options) {
           dataName: effective.dataName,
           keywords: effective.keywords,
           status: effective.status,
-          values: effective.values,
+          values: validateMemoryValues(targetType.columns, effective.values),
           enabled: true,
           source: { kind: "extraction", messageIds: [] },
           revision: 1,
@@ -38938,7 +39052,7 @@ async function evaluateExtractionOperations(rawOperations, options) {
             ...existingRow,
             id: "__preview_update__",
             ...effective.changes.aliases ? { aliases: effective.changes.aliases } : {},
-            values: { ...existingRow.values, ...effective.changes.values ?? {} }
+            values: validateMemoryValues(targetType.columns, { ...existingRow.values, ...effective.changes.values })
           };
           const explicitSet = new Set((effective.changes.aliases ?? []).map((item) => item.trim().toLocaleLowerCase()));
           const mergedAliases = (await options.computeAliases([mergedPreview]))[mergedPreview.id] ?? [];
@@ -39070,7 +39184,7 @@ var ExtractionCoordinator = class {
     return [.../* @__PURE__ */ new Set([...this.active.keys(), ...this.checkpointUpdates])];
   }
   runAutomatic() {
-    return this.start("auto");
+    return this.start("auto", false, { automatic: true });
   }
   runManual() {
     const chatId = SillyTavern.getContext().chatId ?? "";
@@ -39329,6 +39443,22 @@ var ExtractionCoordinator = class {
     }
     this.emit(true);
   }
+  async discardReview(chatId) {
+    if (this.isRunning(chatId)) throw new Error("\u8BF7\u5148\u505C\u6B62\u6B63\u5728\u8FD0\u884C\u7684\u7ED3\u6784\u5316\u4EFB\u52A1\u3002");
+    if (!this.reviews.has(chatId)) throw new Error("\u5F53\u524D\u804A\u5929\u6CA1\u6709\u5F85\u5BA1\u6838\u7684\u7ED3\u6784\u5316\u8BB0\u5FC6\u6279\u6B21\u3002");
+    await this.clearReviewState(chatId);
+    this.emit(true);
+  }
+  async clearReviewState(chatId) {
+    const review = this.reviews.get(chatId);
+    this.reviews.delete(chatId);
+    this.pauses.delete(chatId);
+    this.traces.delete(chatId);
+    this.cleaningRetries.delete(chatId);
+    this.rememberedModes.delete(chatId);
+    if (review) await forgetActiveJob("extraction", chatId, review.jobIdentity, review.jobId);
+    await taskHealth.succeed("extraction", chatId);
+  }
   async relocateCheckpoint(messageId) {
     const chatId = SillyTavern.getContext().chatId;
     if (!chatId) return;
@@ -39341,12 +39471,7 @@ var ExtractionCoordinator = class {
     this.emit();
     try {
       await this.store.relocateCheckpoint(messageId);
-      this.reviews.delete(chatId);
-      this.pauses.delete(chatId);
-      this.traces.delete(chatId);
-      this.cleaningRetries.delete(chatId);
-      this.rememberedModes.delete(chatId);
-      await taskHealth.succeed("extraction", chatId);
+      await this.clearReviewState(chatId);
     } finally {
       this.checkpointUpdates.delete(chatId);
       this.emit(true);
@@ -39405,7 +39530,7 @@ var ExtractionCoordinator = class {
         } else {
           prepared2 = await prepareExtraction(state, getSettings(), mode);
         }
-        const outcome = await this.executePrepared(state, prepared2, signal, firstBatch ? recovery : {});
+        const outcome = await this.executePrepared(state, prepared2, signal, firstBatch ? recovery : { automatic: true });
         if (outcome !== "committed") return;
         firstBatch = false;
       } catch (error62) {
@@ -39671,6 +39796,7 @@ init_chat_reset_state();
 function messages(chat) {
   const seen = /* @__PURE__ */ new Set();
   return chat.flatMap((message, index) => {
+    if (message.is_system === true || message.is_hidden === true) return [];
     const content = String(message.mes ?? message.message ?? message.content ?? "").trim();
     if (!content) return [];
     const rawId = String(message.message_id ?? message.id ?? index);
@@ -39684,7 +39810,7 @@ function messages(chat) {
   });
 }
 function macro(value, characterName, userName) {
-  return value.replaceAll("{{char}}", characterName).replaceAll("{{user}}", userName);
+  return value.replace(/\{\{(char|user)\}\}/g, (_, key2) => key2 === "char" ? characterName : userName);
 }
 function itemContent(item, chatMessages2, input2) {
   const current = chatMessages2.at(-1);
@@ -39940,6 +40066,7 @@ function statusSlot(container, segment, path, writing, clampWriteIndex = false) 
       },
       remove: () => {
         delete container[segment];
+        return void 0;
       }
     };
   }
@@ -39962,6 +40089,7 @@ function statusSlot(container, segment, path, writing, clampWriteIndex = false) 
       },
       remove: () => {
         container.splice(index2, 1);
+        return index2;
       }
     };
   }
@@ -39987,6 +40115,7 @@ function statusSlot(container, segment, path, writing, clampWriteIndex = false) 
         if (Object.keys(item).length) return;
       }
       container.splice(index, 1);
+      return index;
     }
   };
 }
@@ -40019,16 +40148,19 @@ function setAtPath(root, path, value, clampWriteIndex = false) {
   }
   return normalizedPath;
 }
-function deleteAtPath(root, path) {
+function deleteAtPath(root, path, comparison) {
   let cursor = root;
+  let original = comparison;
   for (const [index, segment] of path.entries()) {
     const slot = statusSlot(cursor, segment, path.slice(0, index + 1), false);
     if (!slot) return;
     if (index === path.length - 1) {
-      slot.remove();
+      const removedIndex = slot.remove();
+      if (removedIndex !== void 0 && Array.isArray(original)) original.splice(removedIndex, 1);
       return;
     }
     if (!isObject3(slot.value) && !Array.isArray(slot.value)) return;
+    original = Array.isArray(original) ? original[Number(segment)] : isObject3(original) && Object.hasOwn(original, segment) ? original[segment] : void 0;
     cursor = slot.value;
   }
 }
@@ -40065,7 +40197,7 @@ function valueType(value) {
 function primitiveEquals(left, right) {
   return left === right;
 }
-function validateRule(state, previousState, rule, changedOnly = false) {
+function validateRule(state, previousState, rule, changedOnly = false, comparison = previousState) {
   if (rule.path.length === 0 || rule.path.some((segment) => segment !== "*" && (!segment || segment.length > 200 || BLOCKED_SEGMENTS.has(segment)))) {
     throw new StatusValidationError(`Unsafe validation path: ${rule.path.join(".")}.`);
   }
@@ -40078,7 +40210,7 @@ function validateRule(state, previousState, rule, changedOnly = false) {
     const missingPath = missingPaths[0] ?? rule.path;
     throw new StatusValidationError(`${rule.name} is required at ${missingPath.join(".")}.`);
   }
-  const previous = new Map(matchValues(previousState, rule.path).map((item) => [item.path.join("\0"), item.value]));
+  const previous = new Map(matchValues(comparison, rule.path).map((item) => [item.path.join("\0"), item.value]));
   for (const item of values) {
     const oldValue = previous.get(item.path.join("\0"));
     if (changedOnly && oldValue !== void 0 && canonical2(item.value) === canonical2(oldValue)) continue;
@@ -40146,13 +40278,13 @@ function assertTopLevelKeys(state, existing, keys) {
     throw new StatusValidationError(`\u4E0D\u5141\u8BB8\u65B0\u589E\u9876\u5C42\u5206\u7C7B\uFF1A${added}\u3002\u8BF7\u628A\u5185\u5BB9\u653E\u5165\u5DF2\u6709\u5206\u7C7B\uFF0C\u6216\u5728\u72B6\u6001\u8BBE\u7F6E\u4E2D\u8C03\u6574\u201C\u9876\u5C42\u5206\u7C7B\u201D\u3002`);
   }
 }
-function validateStatusState(state, previousState, validation, changedOnly = false) {
+function validateStatusState(state, previousState, validation, changedOnly = false, comparison = previousState) {
   assertSafeValue(state);
   if (validation.topLevelKeys) assertTopLevelKeys(state, [previousState], validation.topLevelKeys);
   if (validation.unknownFields === "reject") {
-    validateKnownPaths(state, validation.rules, [], changedOnly ? previousState : void 0);
+    validateKnownPaths(state, validation.rules, [], changedOnly ? comparison : void 0);
   }
-  for (const rule of validation.rules) validateRule(state, previousState, rule, changedOnly);
+  for (const rule of validation.rules) validateRule(state, previousState, rule, changedOnly, comparison);
 }
 function coerceDeclaredTypes(next, baseState, validation) {
   for (const rule of validation.rules) {
@@ -40168,10 +40300,26 @@ function coerceDeclaredTypes(next, baseState, validation) {
     }
   }
 }
+function structuralListPath(state, operation) {
+  const { path } = operation;
+  let cursor = state;
+  for (const [index, segment] of path.entries()) {
+    if (Array.isArray(cursor)) {
+      if (index === path.length - 1 || segment === "-" || Number(segment) >= cursor.length) {
+        return path.slice(0, index);
+      }
+      cursor = cursor[Number(segment)];
+    } else {
+      cursor = isObject3(cursor) && Object.hasOwn(cursor, segment) ? cursor[segment] : void 0;
+    }
+  }
+  return Array.isArray(cursor) || operation.op === "set" && Array.isArray(operation.value) ? path : void 0;
+}
 function applyStatusOperationsResilient(options) {
   const evidence = new Set(options.evidenceMessageIds);
   try {
     const batchCandidate = structuredClone(options.baseState);
+    const comparison2 = structuredClone(options.baseState);
     const batchApplied = [];
     for (const operation of options.operations) {
       assertPath(operation.path);
@@ -40182,21 +40330,28 @@ function applyStatusOperationsResilient(options) {
         const normalizedPath = setAtPath(batchCandidate, operation.path, operation.value, true);
         batchApplied.push(normalizedPath.some((segment, idx) => segment !== operation.path[idx]) ? { ...operation, path: normalizedPath } : operation);
       } else {
-        deleteAtPath(batchCandidate, operation.path);
+        deleteAtPath(batchCandidate, operation.path, comparison2);
         batchApplied.push(operation);
       }
     }
-    coerceDeclaredTypes(batchCandidate, options.baseState, options.validation);
-    validateStatusState(batchCandidate, options.baseState, options.validation, true);
+    coerceDeclaredTypes(batchCandidate, comparison2, options.validation);
+    validateStatusState(batchCandidate, options.baseState, options.validation, true, comparison2);
     return { state: batchCandidate, applied: batchApplied, skipped: [] };
   } catch {
   }
   let current = structuredClone(options.baseState);
+  let comparison = structuredClone(options.baseState);
+  const unsafeLists = [];
   const applied = [];
   const skipped = [];
   let firstError;
   for (const operation of options.operations) {
+    if (unsafeLists.some((list2) => list2.every((segment, index) => operation.path[index] === segment) && ARRAY_INDEX.test(operation.path[list2.length] ?? ""))) {
+      skipped.push({ operation, reason: "An earlier list change failed; the target index is uncertain." });
+      continue;
+    }
     const candidate = structuredClone(current);
+    const baseline = operation.op === "delete" ? structuredClone(comparison) : comparison;
     try {
       assertPath(operation.path);
       if (operation.evidenceMessageIds.length === 0 || operation.evidenceMessageIds.some((id) => !evidence.has(id))) {
@@ -40209,13 +40364,16 @@ function applyStatusOperationsResilient(options) {
           recorded = { ...operation, path: normalizedPath };
         }
       } else {
-        deleteAtPath(candidate, operation.path);
+        deleteAtPath(candidate, operation.path, baseline);
       }
-      coerceDeclaredTypes(candidate, options.baseState, options.validation);
-      validateStatusState(candidate, options.baseState, options.validation, true);
+      coerceDeclaredTypes(candidate, baseline, options.validation);
+      validateStatusState(candidate, options.baseState, options.validation, true, baseline);
       current = candidate;
+      comparison = baseline;
       applied.push(recorded);
     } catch (error62) {
+      const list2 = structuralListPath(current, operation);
+      if (list2) unsafeLists.push(list2);
       const reason = error62 instanceof Error ? error62.message : String(error62);
       if (!firstError && error62 instanceof StatusValidationError) firstError = error62;
       skipped.push({ operation, reason });
@@ -40338,8 +40496,7 @@ var StatusWorldbookStore = class {
     const chatId = SillyTavern.getContext().chatId;
     if (!chatId) throw new Error("Open a SillyTavern chat before using status memory.");
     const api = helper3();
-    const boundWorldbookName = api.getChatWorldbookName("current");
-    return worldbookWriteCoordinator.run(boundWorldbookName ?? `chat:${chatId}`, async () => {
+    return worldbookWriteCoordinator.runForChat(chatId, async (boundWorldbookName) => {
       signal?.throwIfAborted();
       if (SillyTavern.getContext().chatId !== chatId) {
         throw new Error("The active chat changed before the status operation started.");
@@ -41106,6 +41263,7 @@ var StatusCoordinator = class {
     return (await this.verifiedSnapshot(record3))?.state ?? state.catalog.profile.initialState;
   }
   prepareChatReset(chatId) {
+    const jobId = this.activeJobIds.get(chatId);
     invalidateStatusTasks();
     this.controls.get(chatId)?.abort(new DOMException("Chat reset.", "AbortError"));
     this.controls.delete(chatId);
@@ -41113,6 +41271,7 @@ var StatusCoordinator = class {
     this.rerunOrigins.delete(chatId);
     this.traces.delete(chatId);
     this.progress.delete(chatId);
+    return jobId;
   }
   async stop(chatId = SillyTavern.getContext().chatId ?? "") {
     if (!chatId) return;
@@ -41135,7 +41294,7 @@ var StatusCoordinator = class {
       if (!this.rerunOrigins.has(chatId)) this.rerunOrigins.set(chatId, "auto");
       return existing;
     }
-    return this.startUpdate("auto", chatId, false, recovery);
+    return this.startUpdate("auto", chatId, false, { ...recovery, automatic: true });
   }
   async synchronize(recovery = {}) {
     const chatId = SillyTavern.getContext().chatId;
@@ -41529,7 +41688,7 @@ ${renderStatusYaml(before)}
   async tidyUndo(state) {
     const record3 = await readLocalRecord(tidyUndoKey(state.catalog.chatId, state.catalog.namespaceId));
     const current = this.current(state)?.snapshot;
-    return record3 && current && current.snapshotId === record3.snapshotId && current.stateHash === record3.stateHash ? record3 : null;
+    return record3 && current && current.snapshotId === record3.snapshotId && current.stateHash === record3.stateHash && await statusStateHash(current.state) === record3.stateHash ? record3 : null;
   }
   async undoTidy() {
     const state = await this.load();
@@ -41592,7 +41751,15 @@ ${renderStatusYaml(before)}
         message: error62 instanceof Error ? error62.message : String(error62)
       });
       await taskHealth.fail("status", lockedChatId, error62);
+      this.dropFailedRerun(traceContext);
       throw error62;
+    }
+  }
+  dropFailedRerun(trace) {
+    const index = lastAssistantIndex();
+    const target = SillyTavern.getContext().chat[index];
+    if (target && statusMessageId(target, index) === trace.targetMessageId && statusSwipeId(target) === trace.targetSwipeId) {
+      this.rerunOrigins.delete(trace.chatId);
     }
   }
   /** Retry entry used by task health. Automatic retries still respect the auto-update switch. */
@@ -41746,6 +41913,7 @@ ${renderStatusYaml(before)}
           attempts: result.attempts,
           message: "Kept the previous status after an ambiguous provider result."
         });
+        this.dropFailedRerun(traceContext);
         return null;
       }
       await protection.validateBeforeWrite();
@@ -42013,7 +42181,7 @@ async function boundedSupplement(options) {
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", abort);
-    if (pending && ["queued", "running"].includes(pending.status)) await echoesApi.cancelJob(pending.id).catch(() => void 0);
+    if (pending && ["queued", "running"].includes(pending.status)) void echoesApi.cancelJob(pending.id).catch(() => void 0);
     options.track?.(null);
   }
   return output2;
@@ -42287,6 +42455,11 @@ var RecallCoordinator = class {
     const { traces } = await this.resolveSources(current, available, collectionMap, group, settings.retrieval.recall.vectorEnabled);
     return { current, available, sources: traces };
   }
+  beginInterceptor() {
+    const chatId = SillyTavern.getContext().chatId;
+    const sequence2 = ++this.runSequence;
+    return () => sequence2 === this.runSequence && SillyTavern.getContext().chatId === chatId;
+  }
   async runInterceptor(chat, type, abort) {
     const generationType = type ?? "normal";
     if (!GENERATION_TYPES.has(generationType)) {
@@ -42299,23 +42472,25 @@ var RecallCoordinator = class {
       return;
     }
     const sequence2 = ++this.runSequence;
+    const chatId = SillyTavern.getContext().chatId;
+    const superseded = () => sequence2 !== this.runSequence || SillyTavern.getContext().chatId !== chatId;
     this.previewSequence += 1;
     const previewJobId = this.previewJobId;
     if (previewJobId) {
       this.previewJobId = null;
       await echoesApi.cancelJob(previewJobId).catch(() => void 0);
     }
-    if (sequence2 !== this.runSequence) return;
+    if (superseded()) return;
     const activeJobId = this.activeJobId;
     if (activeJobId) {
       this.activeJobId = null;
       await echoesApi.cancelJob(activeJobId).catch(() => void 0);
     }
-    if (sequence2 !== this.runSequence) return;
+    if (superseded()) return;
     try {
       await this.retrieve(chat, generationType, sequence2, true, abort);
     } catch (error62) {
-      if (error62 instanceof RecallRunSupersededError || sequence2 !== this.runSequence) return;
+      if (error62 instanceof RecallRunSupersededError || superseded()) return;
       let clearFailure = "";
       try {
         await this.clear();
@@ -42567,10 +42742,17 @@ var RecallCoordinator = class {
     const group = this.embeddingGroup();
     const rerankSet = settings.retrieval.rerankSets.find((set3) => set3.id === recall.rerankSetId);
     const available = await this.summaryStore.attachedSources(current);
+    assertCurrent();
+    const maxWaitMs = Math.max(1, recall.injection.maxWaitMs);
+    const deadlineMs = Date.now() + maxWaitMs;
+    const deadlineController = new AbortController();
+    const expire = () => deadlineController.abort(new DOMException("Retrieval timed out.", "TimeoutError"));
+    const collectionTimer = globalThis.setTimeout(expire, maxWaitMs);
     let collectionStats;
     try {
-      collectionStats = await echoesApi.listRetrievalCollections();
+      collectionStats = await echoesApi.listRetrievalCollections(deadlineController.signal);
     } catch (error62) {
+      assertCurrent();
       if (recentSlices.length === 0 && !current.catalog.recallPool?.entries.length && !current.catalog.recallPool?.replay.length) throw error62;
       const message = error62 instanceof Error ? error62.message : String(error62);
       toastr.warning(message, "Echoes \u8BED\u4E49\u53EC\u56DE\u5931\u8D25");
@@ -42593,7 +42775,10 @@ var RecallCoordinator = class {
         recentSlices,
         message
       });
+    } finally {
+      globalThis.clearTimeout(collectionTimer);
     }
+    assertCurrent();
     const collectionMap = new Map(collectionStats.map((item) => [item.collection.id, item.collection]));
     const resolved = await this.resolveSources(
       current,
@@ -42706,14 +42891,12 @@ var RecallCoordinator = class {
         ...vectorEnabled && group ? { embeddingGroup: group } : {},
         ...recall.rerankEnabled && rerankSet ? { rerankSet } : {}
       };
-      const maxWaitMs = Math.max(1, recall.injection.maxWaitMs);
-      const deadlineMs = Date.now() + maxWaitMs;
-      const deadlineController = new AbortController();
-      const deadlineTimer = globalThis.setTimeout(() => {
-        deadlineController.abort(new DOMException("Retrieval timed out.", "TimeoutError"));
-      }, maxWaitMs);
+      const remaining = deadlineMs - Date.now();
+      if (remaining <= 0) expire();
+      const deadlineTimer = globalThis.setTimeout(expire, remaining);
       try {
         try {
+          deadlineController.signal.throwIfAborted();
           job = await echoesApi.queryRetrieval(queryRequest, { signal: deadlineController.signal });
         } catch (error62) {
           if (deadlineController.signal.aborted) {
@@ -43063,9 +43246,14 @@ ${renderSummaryBody(slice)}`).join("\n\n");
         for (const category of injectionBudget.categories) category.injectedTokens = 0;
         if (options.inject) {
           guard();
-          await statusCoordinator.clearInjection();
-          guard();
           options.abort?.();
+          try {
+            await statusCoordinator.clearInjection();
+          } catch (error62) {
+            console.error("[Echoes] \u6E05\u7406\u72B6\u6001\u6CE8\u5165\u5931\u8D25", error62);
+            toastr.error(error62 instanceof Error ? error62.message : String(error62), "Echoes \u6E05\u7406\u72B6\u6001\u6CE8\u5165\u5931\u8D25");
+          }
+          guard();
           toastr.warning("\u8BB0\u5FC6\u6CE8\u5165\u9884\u7B97\u4E0D\u8DB3\uFF0C\u672C\u8F6E\u751F\u6210\u5DF2\u4E2D\u6B62\uFF1B\u6B63\u6587\u4E0E\u68C0\u67E5\u70B9\u4FDD\u6301\u4E0D\u53D8\u3002", "Echoes");
         }
       } else {
@@ -43151,6 +43339,7 @@ ${renderSummaryBody(slice)}`).join("\n\n");
 var recallCoordinator = new RecallCoordinator();
 function installRecallInterceptor() {
   globalThis.EchoesRecallInterceptor = async (chat, _contextSize, abort, type) => {
+    const isCurrent = recallCoordinator.beginInterceptor();
     if (isChatReset()) {
       abort?.();
       throw new Error("\u5F53\u524D\u804A\u5929\u6570\u636E\u6B63\u5728\u6E05\u7A7A\uFF0C\u8BF7\u7B49\u5F85\u6E05\u7406\u5B8C\u6210\u540E\u518D\u751F\u6210\u3002");
@@ -43158,17 +43347,22 @@ function installRecallInterceptor() {
     try {
       await prepareCreativePreferences(type);
     } catch (error62) {
+      if (!isCurrent()) return;
       console.warn("[Echoes] \u521B\u4F5C\u504F\u597D\u6CE8\u5165\u5DF2\u964D\u7EA7", error62);
       toastr.warning(error62 instanceof Error ? error62.message : String(error62), "Echoes \u521B\u4F5C\u504F\u597D\u6CE8\u5165\u5DF2\u964D\u7EA7");
     }
+    if (!isCurrent()) return;
     try {
       await statusCoordinator.prepareInjection(type);
     } catch (error62) {
+      if (!isCurrent()) return;
       const message = error62 instanceof Error ? error62.message : String(error62);
       try {
         await statusCoordinator.clearInjection();
+        if (!isCurrent()) return;
         toastr.warning(message, "Echoes \u72B6\u6001\u6CE8\u5165\u5DF2\u964D\u7EA7");
       } catch (clearError) {
+        if (!isCurrent()) return;
         console.error("[Echoes] \u6E05\u7406\u72B6\u6001\u6CE8\u5165\u5931\u8D25", clearError);
         toastr.error(
           `${message}\uFF1B\u65E7\u72B6\u6001\u6CE8\u5165\u6E05\u7406\u5931\u8D25\uFF1A${clearError instanceof Error ? clearError.message : String(clearError)}`,
@@ -43176,7 +43370,7 @@ function installRecallInterceptor() {
         );
       }
     }
-    await recallCoordinator.runInterceptor(chat, type, abort);
+    if (isCurrent()) await recallCoordinator.runInterceptor(chat, type, abort);
   };
 }
 
@@ -43554,6 +43748,22 @@ var DiscussionCoordinator = class {
         console.error("[Echoes] Discussion cancellation failed.", error62);
       });
     }
+  }
+  async clearAfterStop(chatId) {
+    if (this.active?.run.chatId === chatId) {
+      await new Promise((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          unsubscribe();
+          resolve();
+        };
+        const timer = setTimeout(finish, 1e3);
+        const unsubscribe = this.subscribe(() => {
+          if (this.active?.run.chatId !== chatId) finish();
+        });
+      });
+    }
+    this.clear(chatId);
   }
   clear(chatId) {
     if (this.active?.run.chatId === chatId) throw new Error("\u8BF7\u5148\u505C\u6B62\u5267\u60C5\u8BA8\u8BBA\uFF0C\u518D\u65B0\u5EFA\u8BA8\u8BBA\u3002");
@@ -44080,7 +44290,7 @@ async function summaryOriginalSource(slice, owner2) {
   if (selected.length === 0) {
     throw new Error("\u8BE5\u6279\u6B21\u5BF9\u5E94\u7684\u539F\u6D88\u606F\u5728\u5F53\u524D\u804A\u5929\u4E2D\u5DF2\u5168\u90E8\u4E0D\u5B58\u5728\u3002");
   }
-  const sourceChanged = selected.map((message) => message.id).join("\0") !== slice.batch.messageIds.join("\0") || await sourceMessagesHash(selected) !== slice.batch.sourceHash;
+  const sourceChanged = createBatchOrder(messages2).confirmedStart(slice.batch) === null || await sourceMessagesHash(selected) !== slice.batch.sourceHash;
   check2();
   return {
     scope: sourceChanged ? "\u6279\u6B21\u539F\u6587\uFF08\u6CE8\u610F\uFF1A\u539F\u6D88\u606F\u5728\u603B\u7ED3\u540E\u5DF2\u6709\u7F16\u8F91\u6216\u589E\u5220\uFF0C\u4EE5\u4E0B\u4E3A\u5F53\u524D\u697C\u5C42\u5185\u5BB9\uFF0C\u4EC5\u4F5C\u6838\u5BF9\u53C2\u8003\uFF09" : "\u6279\u6B21\u539F\u6587\uFF0C\u4E0D\u662F\u8BE5\u5207\u7247\u7684\u7CBE\u786E\u8BC1\u636E",
@@ -44095,6 +44305,7 @@ function raw(control) {
 }
 function write(control, spec, value) {
   if (control instanceof HTMLInputElement && control.type === "checkbox") control.checked = Boolean(value);
+  else if (control instanceof HTMLSelectElement && value === void 0) control.selectedIndex = control.options.length ? 0 : -1;
   else if (spec.type === "json") control.value = JSON.stringify(value ?? null, null, 2);
   else control.value = value === void 0 || value === null ? "" : String(value);
 }
@@ -44140,7 +44351,8 @@ function form(specs, options = {}) {
     wrappers.set(spec.key, wrapper);
     node2.append(wrapper);
   }
-  let baseline = new Map([...controls].map(([key2, control]) => [key2, raw(control)]));
+  const snapshot = () => new Map([...controls].map(([key2, control]) => [key2, raw(control)]));
+  let baseline = snapshot();
   const dirty = () => [...controls].some(([key2, control]) => baseline.get(key2) !== raw(control));
   const sync = () => {
     if (options.track !== false && dirty()) node2.dataset.dirty = "true";
@@ -44183,8 +44395,9 @@ function form(specs, options = {}) {
       sync();
       node2.dispatchEvent(new Event("ec-reset"));
     },
-    commit() {
-      baseline = new Map([...controls].map(([key2, control]) => [key2, raw(control)]));
+    snapshot,
+    commit(saved = snapshot()) {
+      baseline = saved;
       sync();
     },
     show(key2, visible) {
@@ -44612,7 +44825,7 @@ function traceView(trace) {
 
 // src/extension/ui/pages/task-health-card.ts
 var CATEGORY_TEXT = {
-  safe: "\u53EF\u5B89\u5168\u91CD\u8BD5\uFF0C\u4F1A\u81EA\u52A8\u91CD\u8BD5",
+  safe: "\u53EF\u5B89\u5168\u91CD\u8BD5",
   ambiguous: "\u4E0A\u6B21\u8BF7\u6C42\u53EF\u80FD\u5DF2\u8BA1\u8D39",
   manual: "\u9700\u8981\u4F60\u68C0\u67E5"
 };
@@ -44620,7 +44833,7 @@ function recordLine(ctx, record3) {
   const floors = Math.max(0, SillyTavern.getContext().chat.length - record3.floor);
   const state = record3.lag ? `\u843D\u540E ${floors} \u697C` : `\u5DF2\u6682\u505C ${floors} \u697C`;
   const retrying = taskHealth.isRetrying(record3.kind, record3.chatId);
-  const category = record3.category === "ambiguous" && record3.ambiguousRetried ? "\u81EA\u52A8\u91CD\u8BD5\u5DF2\u7528\u5B8C\uFF0C\u9700\u8981\u4F60\u786E\u8BA4" : CATEGORY_TEXT[record3.category];
+  const category = record3.category === "safe" && taskHealth.canAutoRetry(record3) ? "\u53EF\u5B89\u5168\u91CD\u8BD5\uFF0C\u4F1A\u81EA\u52A8\u91CD\u8BD5" : record3.category === "ambiguous" && record3.ambiguousRetried ? "\u81EA\u52A8\u91CD\u8BD5\u5DF2\u7528\u5B8C\uFF0C\u9700\u8981\u4F60\u786E\u8BA4" : CATEGORY_TEXT[record3.category];
   const retry = async () => {
     await ctx.run(`${TASK_LABELS[record3.kind]}\u91CD\u8BD5`, () => taskHealth.retry(record3.kind, record3.chatId), void 0, record3.kind);
     await ctx.refresh();
@@ -44861,7 +45074,7 @@ function drawer(label) {
     list: list2,
     current: () => key2,
     async open(nextKey, heading2, content, extra = []) {
-      if (key2 !== null && key2 !== nextKey && !await guard()) return false;
+      if (key2 !== null && !await guard()) return false;
       key2 = nextKey;
       fill(title, heading2);
       fill(actions, ...extra, iconButton("\u5173\u95ED\u8BE6\u60C5", "xmark", () => api.close()));
@@ -44980,34 +45193,35 @@ function displayValue(value) {
 init_continuity();
 
 // src/extension/ui/kit/save.ts
-function saveBar(target, save, label = "\u4FDD\u5B58") {
+function saveBar(target, save, label = "\u4FDD\u5B58", afterSave) {
   let edits = 0;
   const status = h("span", "ec-savebar-text", "\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539");
   status.setAttribute("role", "status");
   const discard = button("\u653E\u5F03", () => target.reset(), { variant: "ghost", small: true });
   const submit = button(label, async () => {
     const values = target.values();
+    const snapshot = target.snapshot();
     const version2 = edits;
     await save(values);
-    if (version2 === edits) target.commit();
+    const unchanged2 = version2 === edits;
+    target.commit(snapshot);
+    if (!unchanged2) return;
     toast("\u5DF2\u4FDD\u5B58", "success");
+    await afterSave?.();
   }, { variant: "primary", small: true, icon: "floppy-disk" });
   const bar = h("div", "ec-savebar", status, h("div", "ec-row", discard, submit));
   const update = () => {
     bar.hidden = !target.dirty();
   };
-  target.node.addEventListener("input", () => {
+  target.onChange(() => {
     edits++;
+    update();
   });
-  target.node.addEventListener("change", () => {
-    edits++;
-  });
-  target.onChange(update);
   update();
   return bar;
 }
 function formCard(title, target, save, options = {}) {
-  return card(title, options, target.node, options.after, saveBar(target, save, options.saveLabel));
+  return card(title, options, target.node, options.after, saveBar(target, save, options.saveLabel, options.afterSave));
 }
 
 // src/extension/ui/pages/structured/type-actions.ts
@@ -45166,10 +45380,8 @@ function showRow(ctx, pane, types2, type, row, editing = false) {
     );
     return pane.open(row.id, row.dataName, [target.node, h("div", "ec-row", cancel), saveBar(target, async (values) => {
       ctx.guard();
-      await memoryStore.saveRow(type.id, rowInput(type, values), row.id, row.revision);
-      target.commit();
-      await done();
-    })], actions);
+      row = await memoryStore.saveRow(type.id, rowInput(type, values), row.id, row.revision);
+    }, "\u4FDD\u5B58", done)], actions);
   }
   const filled = type.columns.filter((column) => displayValue(row.values[column.id]) !== "");
   const unfilled = type.columns.filter((column) => displayValue(row.values[column.id]) === "");
@@ -45771,6 +45983,16 @@ function reviewCard(ctx, review, types2, rows) {
       count,
       button("\u5168\u9009", () => setAll(true), { variant: "ghost", small: true }),
       button("\u5168\u4E0D\u9009", () => setAll(false), { variant: "ghost", small: true }),
+      button("\u653E\u5F03\u5BA1\u6838", async () => {
+        if (!await confirmAction({
+          title: "\u653E\u5F03\u672C\u6279\u5BA1\u6838\uFF1F",
+          danger: true,
+          confirmLabel: "\u653E\u5F03\u5BA1\u6838",
+          message: "\u672C\u6279\u5F85\u5BA1\u6838\u7ED3\u679C\u548C\u624B\u52A8\u4FEE\u6539\u7684 JSON \u90FD\u4F1A\u4E22\u5F03\u3002\u4E0D\u4F1A\u5199\u5165\u6761\u76EE\u6216\u79FB\u52A8\u68C0\u67E5\u70B9\u3002"
+        })) return;
+        ctx.guard();
+        await extractionCoordinator.discardReview(review.chatId);
+      }, { variant: "danger", small: true, icon: "trash" }),
       button("\u91CD\u65B0\u8BF7\u6C42", async () => {
         if (!await confirmAction({ title: "\u653E\u5F03\u8FD9\u6279\u7ED3\u679C\u5E76\u91CD\u65B0\u8BF7\u6C42\uFF1F", message: "\u4F1A\u518D\u6B21\u8C03\u7528\u63D0\u53D6\u7AEF\u70B9\u3002", cost: true, confirmLabel: "\u91CD\u65B0\u8BF7\u6C42" })) return;
         ctx.guard();
@@ -45808,7 +46030,13 @@ function requestModal(title, messages2) {
 }
 async function extractionPage(ctx) {
   const state = await memoryStore.load();
+  if (ctx.signal.aborted) return h("div");
   const review = extractionCoordinator.review();
+  const discardWarning = review ? `\u8FD9\u4F1A\u653E\u5F03\u5F53\u524D\u5F85\u5BA1\u6838\u7684${review.prepared.batch.mode === "cleaning" ? "\u6E05\u6D17" : "\u63D0\u53D6"}\u7ED3\u679C\u548C\u624B\u52A8\u4FEE\u6539\u7684 JSON\u3002` : "";
+  const guardCheckpoint = () => {
+    ctx.guard();
+    if (ctx.signal.aborted || extractionCoordinator.review()?.jobId !== review?.jobId) throw new Error("\u5BA1\u6838\u72B6\u6001\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4\u68C0\u67E5\u70B9\u3002");
+  };
   const openCheckpointModal = () => {
     const inspected = inspectCheckpoint(
       currentExtractionMessages(),
@@ -45825,16 +46053,16 @@ async function extractionPage(ctx) {
       required: true,
       value: initialFloor,
       hint: "-1 \u8868\u793A\u5C1A\u672A\u5904\u7406"
-    }], { className: "is-single" });
+    }], { track: false, className: "is-single" });
     formModal("\u4FEE\u6539\u7ED3\u6784\u5316\u68C0\u67E5\u70B9", target, async (values) => {
-      ctx.guard();
+      guardCheckpoint();
       await extractionCoordinator.relocateCheckpointToFloor(values.floor);
       await ctx.refresh();
-    }, { size: "small", saveLabel: "\u4FEE\u6539" });
+    }, { size: "small", saveLabel: review ? "\u653E\u5F03\u5BA1\u6838\u5E76\u4FEE\u6539" : "\u4FEE\u6539", before: review ? callout("warning", discardWarning) : null });
   };
   const moveCheckpointToLatest = async () => {
-    if (!await confirmAction({ title: "\u628A\u68C0\u67E5\u70B9\u79FB\u5230\u6700\u65B0\u6D88\u606F\uFF1F", message: "\u5C1A\u672A\u5904\u7406\u7684\u6D88\u606F\u4F1A\u88AB\u8DF3\u8FC7\u3002\u5DF2\u6709\u6761\u76EE\u4FDD\u7559\u3002", confirmLabel: "\u79FB\u52A8" })) return;
-    ctx.guard();
+    if (!await confirmAction({ title: "\u628A\u68C0\u67E5\u70B9\u79FB\u5230\u6700\u65B0\u6D88\u606F\uFF1F", message: `\u5C1A\u672A\u5904\u7406\u7684\u6D88\u606F\u4F1A\u88AB\u8DF3\u8FC7\u3002\u5DF2\u6709\u6761\u76EE\u4FDD\u7559\u3002${discardWarning}`, confirmLabel: "\u79FB\u52A8" })) return;
+    guardCheckpoint();
     await extractionCoordinator.relocateCheckpoint(currentExtractionMessages().at(-1)?.id ?? null);
     await ctx.refresh();
   };
@@ -45864,7 +46092,13 @@ async function extractionPage(ctx) {
         "warning",
         checkpointStatus.status === "drifted" && checkpointStatus.floor !== null ? `\u68C0\u67E5\u70B9\u7B2C ${checkpointStatus.floor} \u697C\u7684\u6D88\u606F\u5185\u5BB9\u5DF2\u53D8\u52A8\u6216\u53D1\u751F\u5220\u697C\u504F\u79FB\uFF0C\u81EA\u52A8\u63D0\u53D6\u5DF2\u6682\u505C\u4EE5\u9632\u6F0F\u63D0\u3002\u8BF7\u786E\u8BA4\u8BE5\u697C\u5C42\u3001\u91CD\u65B0\u6307\u5B9A\u68C0\u67E5\u70B9\u6216\u79FB\u5230\u6700\u65B0\u6D88\u606F\u3002` : "\u68C0\u67E5\u70B9\u6D88\u606F\u5DF2\u4E0D\u5B58\u5728\uFF0C\u81EA\u52A8\u63D0\u53D6\u5DF2\u6682\u505C\u3002\u8BF7\u91CD\u65B0\u6307\u5B9A\u68C0\u67E5\u70B9\u6216\u79FB\u5230\u6700\u65B0\u6D88\u606F\u3002",
         checkpointStatus.status === "drifted" && checkpointStatus.floor !== null ? button(`\u786E\u8BA4\u7B2C ${checkpointStatus.floor} \u697C\u4E3A\u68C0\u67E5\u70B9`, async () => {
-          ctx.guard();
+          if (review && !await confirmAction({
+            title: `\u786E\u8BA4\u7B2C ${checkpointStatus.floor} \u697C\u4E3A\u68C0\u67E5\u70B9\uFF1F`,
+            message: discardWarning,
+            danger: true,
+            confirmLabel: "\u653E\u5F03\u5BA1\u6838\u5E76\u786E\u8BA4"
+          })) return;
+          guardCheckpoint();
           await extractionCoordinator.relocateCheckpointToFloor(checkpointStatus.floor);
           await ctx.refresh();
         }, { variant: "primary", small: true, icon: "check", disabled: running2 }) : null,
@@ -45960,8 +46194,8 @@ async function extractionPage(ctx) {
         button("\u4FEE\u6539\u68C0\u67E5\u70B9", openCheckpointModal, { icon: "pen" }),
         button("\u79FB\u5230\u6700\u65B0\u6D88\u606F", moveCheckpointToLatest, { icon: "forward" }),
         button("\u4ECE\u5934\u5F00\u59CB", async () => {
-          if (!await confirmAction({ title: "\u6E05\u9664\u68C0\u67E5\u70B9\uFF1F", message: "\u4E0B\u6B21\u4ECE\u7B2C\u4E00\u6761\u6D88\u606F\u91CD\u65B0\u63D0\u53D6\u3002\u5DF2\u6709\u6761\u76EE\u4E0D\u4F1A\u5220\u9664\u3002", confirmLabel: "\u6E05\u9664" })) return;
-          ctx.guard();
+          if (!await confirmAction({ title: "\u6E05\u9664\u68C0\u67E5\u70B9\uFF1F", message: `\u4E0B\u6B21\u4ECE\u7B2C\u4E00\u6761\u6D88\u606F\u91CD\u65B0\u63D0\u53D6\u3002\u5DF2\u6709\u6761\u76EE\u4E0D\u4F1A\u5220\u9664\u3002${discardWarning}`, confirmLabel: "\u6E05\u9664" })) return;
+          guardCheckpoint();
           await extractionCoordinator.relocateCheckpoint(null);
           await ctx.refresh();
         }, { icon: "rotate-left" })
@@ -46227,7 +46461,7 @@ async function importTemplates(done) {
   if (text === null) return;
   const templates = parseMemoryTemplates(text);
   const existing = getSettings().typeTemplates;
-  const target = form([{ key: "policy", label: "\u9047\u5230\u540C ID \u7684\u6A21\u677F", type: "select", options: IMPORT_POLICIES }], { className: "is-single" });
+  const target = form([{ key: "policy", label: "\u9047\u5230\u540C ID \u7684\u6A21\u677F", type: "select", value: "copy", required: true, options: IMPORT_POLICIES }], { className: "is-single" });
   formModal("\u5BFC\u5165\u6A21\u677F", target, async (values) => {
     const count = importTypeTemplates(templates, values.policy);
     toast(`\u5DF2\u5BFC\u5165 ${count} \u4E2A\u6A21\u677F\u3002`, "success");
@@ -46266,7 +46500,7 @@ async function importTables(guard, done) {
   const tables = parseMemoryTables(text);
   const current = await memoryStore.load();
   guard();
-  const target = form([{ key: "policy", label: "\u9047\u5230\u540C ID \u7684\u8868", type: "select", options: IMPORT_POLICIES }], { className: "is-single" });
+  const target = form([{ key: "policy", label: "\u9047\u5230\u540C ID \u7684\u8868", type: "select", value: "copy", required: true, options: IMPORT_POLICIES }], { className: "is-single" });
   formModal("\u5BFC\u5165\u8D44\u6599\u8868", target, async (values) => {
     guard();
     if (values.policy === "overwrite" && !await confirmAction({
@@ -46290,8 +46524,8 @@ function migrateTables(state, guard, done) {
   const sources2 = memoryStore.listWorldbooks().filter((name) => name !== state.worldbookName);
   if (!sources2.length) throw new Error("\u6CA1\u6709\u5176\u4ED6\u4E16\u754C\u4E66\u53EF\u4EE5\u8FC1\u79FB\u3002");
   const target = form([
-    { key: "source", label: "\u6765\u6E90\u4E16\u754C\u4E66", type: "select", options: sources2.map((name) => [name, name]), required: true },
-    { key: "policy", label: "\u9047\u5230\u540C ID \u7684\u8868", type: "select", options: IMPORT_POLICIES }
+    { key: "source", label: "\u6765\u6E90\u4E16\u754C\u4E66", type: "select", value: sources2[0], options: sources2.map((name) => [name, name]), required: true },
+    { key: "policy", label: "\u9047\u5230\u540C ID \u7684\u8868", type: "select", value: "copy", required: true, options: IMPORT_POLICIES }
   ], { className: "is-single" });
   const host = h("div", "ec-check-list");
   const chosen = /* @__PURE__ */ new Set();
@@ -46351,7 +46585,7 @@ async function tablesPage(ctx) {
   const templates = getSettings().typeTemplates;
   const createTable = () => {
     const target = form([
-      { key: "template", label: "\u57FA\u4E8E\u6A21\u677F", type: "select", options: templates.map((item) => [item.id, item.name]) },
+      { key: "template", label: "\u57FA\u4E8E\u6A21\u677F", type: "select", value: templates[0]?.id, required: true, options: templates.map((item) => [item.id, item.name]) },
       { key: "name", label: "\u8868\u540D\u79F0", required: true }
     ], { className: "is-single" });
     target.control("template").addEventListener("change", () => {
@@ -46458,6 +46692,7 @@ init_settings();
 function sortable(options) {
   let baseline = structuredClone([...options.items]);
   let items = structuredClone(baseline);
+  let edits = 0;
   const root = h("div", "ec-sortable");
   const rows = h("div", "ec-sortable-rows");
   const status = h("span", "ec-savebar-text", "\u6392\u5217\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539");
@@ -46465,13 +46700,20 @@ function sortable(options) {
     "div",
     "ec-row",
     button("\u653E\u5F03", () => {
+      edits++;
       items = structuredClone(baseline);
       setDirty(false);
       render();
     }, { variant: "ghost", small: true }),
     button("\u4FDD\u5B58", async () => {
-      await options.save(structuredClone(items));
-      baseline = structuredClone(items);
+      const version2 = edits;
+      const snapshot = structuredClone(items);
+      await options.save(snapshot);
+      baseline = snapshot;
+      if (version2 !== edits) {
+        setDirty(true);
+        return;
+      }
       setDirty(false);
       toast("\u5DF2\u4FDD\u5B58", "success");
     }, { variant: "primary", small: true, icon: "floppy-disk" })
@@ -46482,6 +46724,7 @@ function sortable(options) {
     else delete root.dataset.dirty;
   };
   const changed = () => {
+    edits++;
     setDirty(true);
     render();
   };
@@ -46822,10 +47065,7 @@ async function runBatchAction(ctx, state, action, slices) {
         message: `\u4F1A\u5220\u9664\u4ECE\u6B64\u6279\u6B21\u8D77\u53EF\u786E\u8BA4\u987A\u5E8F\u7684 ${affected.length} \u4E2A\u5207\u7247\u53CA\u5176\u6279\u6B21\u603B\u7ED3\uFF0C\u6062\u590D\u5BF9\u5E94\u539F\u6D88\u606F\uFF0C\u68C0\u67E5\u70B9\u9000\u56DE\u5230\u4ECD\u6709\u6548\u7684\u5148\u524D\u6279\u6B21\u3002${unlocated ? `\u53E6\u6709 ${unlocated} \u4E2A\u65E0\u6CD5\u5B9A\u4F4D\u7684\u5386\u53F2\u6279\u6B21\u4F1A\u4FDD\u7559\u3002` : ""}`
       })) return false;
       ctx.guard();
-      if (summaryResetSnapshot(await coordinator.store.inspect(state.worldbookName)) !== snapshot) throw new Error("\u91CD\u7F6E\u8303\u56F4\u6216\u804A\u5929\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9884\u89C8\u3002");
-      await coordinator.compression.restoreBatch(state, [...new Set(affected.map((slice) => slice.batch.id))]);
-      ctx.guard();
-      await coordinator.resetFrom(start, snapshot);
+      await coordinator.resetFrom(start, snapshot, true);
       break;
     }
     case "delete": {
@@ -46874,6 +47114,7 @@ var BATCH_ACTIONS = [
 init_batch_overview();
 function overviewLabel(overview, running2 = true) {
   if (!overview) return ["\u6279\u6B21\u603B\u7ED3\u672A\u751F\u6210", "neutral"];
+  if (overview.state === "ambiguous") return ["\u6279\u6B21\u603B\u7ED3\u7ED3\u679C\u5F85\u786E\u8BA4", "warning"];
   if (overview.content.trim() && !batchOverviewHasCurrentSource(overview)) return ["\u6279\u6B21\u603B\u7ED3\u5DF2\u6682\u505C\u6CE8\u5165", "warning"];
   if (overview.state === "failed") return ["\u6279\u6B21\u603B\u7ED3\u5931\u8D25", "danger"];
   if (overview.state === "pending") return running2 ? ["\u6279\u6B21\u603B\u7ED3\u5F85\u751F\u6210", "warning"] : ["\u6279\u6B21\u603B\u7ED3\u5DF2\u4E2D\u65AD", "danger"];
@@ -46896,7 +47137,8 @@ function openBatchOverview(ctx, state, batch) {
       statusBadgeHost.replaceChildren(badge(nextLabel, nextTone));
     }) : null),
     overview ? muted("\u5173\u95ED\u5E38\u9A7B\u6CE8\u5165\u4F1A\u540C\u65F6\u6682\u505C\u5305\u542B\u672C\u6279\u6B21\u7684\u9636\u6BB5\u603B\u7ED3\uFF1B\u5176\u4ED6\u4ECD\u5F00\u542F\u7684\u6765\u6E90\u6279\u6B21\u6062\u590D\u5404\u81EA\u6CE8\u5165\u3002\u91CD\u65B0\u5F00\u542F\u4E14\u6765\u6E90\u672A\u53D8\u65F6\u81EA\u52A8\u6062\u590D\u9636\u6BB5\uFF0C\u65E0\u9700\u91CD\u65B0\u751F\u6210\u3002") : null,
-    overview?.error ? callout("danger", overview.error) : null,
+    overview?.state === "ambiguous" ? callout("warning", "\u4E0A\u6B21\u8BF7\u6C42\u7ED3\u679C\u4E0D\u786E\u5B9A\uFF0C\u53EF\u80FD\u5DF2\u8BA1\u8D39\u3002\u91CD\u65B0\u751F\u6210\u53EF\u80FD\u91CD\u590D\u8BA1\u8D39\u3002") : null,
+    overview?.error ? callout(overview.state === "ambiguous" ? "warning" : "danger", overview.error) : null,
     overview?.state === "pending" && !ctx.summary.isRunning() ? callout("warning", "\u4E0A\u6B21\u751F\u6210\u5728\u5B8C\u6210\u524D\u4E2D\u65AD\uFF08\u4F8B\u5982\u5237\u65B0\u9875\u9762\u6216\u65AD\u7F51\uFF09\u3002\u4E0B\u4E00\u6B21\u81EA\u52A8\u603B\u7ED3\u4F1A\u5148\u8865\u9F50\u5B83\uFF1B\u4E5F\u53EF\u4EE5\u70B9\u51FB\u201C\u91CD\u65B0\u751F\u6210\u201D\u3002") : null,
     stale ? callout("warning", "\u8BE5\u6279\u6B21\u5BF9\u5E94\u7684\u539F\u6D88\u606F\u5728\u603B\u7ED3\u540E\u6709\u7F16\u8F91\u53D8\u52A8\uFF1B\u65E7\u6B63\u6587\u4ECD\u6B63\u5E38\u751F\u6548\uFF0C\u53EF\u624B\u52A8\u7F16\u8F91\u3001\u786E\u8BA4\u6765\u6E90\u6709\u6548\u6216\u6309\u9700\u91CD\u5EFA\u6279\u6B21\u3002") : null,
     overview?.content && overview.state !== "ready" ? callout("info", "\u5F53\u524D\u663E\u793A\u7684\u662F\u4E0A\u4E00\u6B21\u6210\u529F\u751F\u6210\u7684\u6B63\u6587\u3002") : null,
@@ -46915,7 +47157,7 @@ function openBatchOverview(ctx, state, batch) {
         await ctx.refresh();
       }, { size: "large" });
     }, { icon: "pen" }),
-    button(overview?.content ? "\u91CD\u65B0\u751F\u6210" : "\u751F\u6210", async () => {
+    button(overview?.content || overview?.state === "ambiguous" ? "\u91CD\u65B0\u751F\u6210" : "\u751F\u6210", async () => {
       changed = false;
       await view.close(true);
       await ctx.run("\u751F\u6210\u6279\u6B21\u603B\u7ED3", () => ctx.summary.regenerateBatchOverview(batch.id), () => ctx.summary.stop(), "summary");
@@ -46930,7 +47172,7 @@ function bulkOverviews(ctx, state, slices) {
     label: "\u751F\u6210\u8303\u56F4",
     type: "select",
     value: "missing",
-    options: [["missing", "\u53EA\u8865\u5168\u7F3A\u5931\u3001\u5F85\u751F\u6210\u6216\u5931\u8D25\u7684"], ["all", "\u91CD\u65B0\u751F\u6210\u5168\u90E8\u6240\u9009\u6279\u6B21"]]
+    options: [["missing", "\u8865\u5168\u7F3A\u5931\u3001\u5F85\u751F\u6210\u3001\u5931\u8D25\u6216\u5F85\u786E\u8BA4\u7684"], ["all", "\u91CD\u65B0\u751F\u6210\u5168\u90E8\u6240\u9009\u6279\u6B21"]]
   }], { track: false, className: "is-single" });
   const count = muted("");
   const progress = h("p", "ec-muted");
@@ -47046,6 +47288,7 @@ async function inspectIndex(ctx, slice) {
   const body = await sha256Hex(current.content);
   modal(`\u7D22\u5F15\u68C0\u67E5 \xB7 ${current.title}`, [
     kv([
+      ["\u5207\u7247 ID", current.id],
       ["\u68C0\u7D22\u96C6\u5408", collection ?? "\u5C1A\u672A\u5EFA\u7ACB"],
       ["\u68C0\u7D22\u8868\u793A", current.retrievalText ? "\u72EC\u7ACB\u8868\u793A" : "\u4F7F\u7528\u6B63\u6587"],
       ["\u7D22\u5F15\u72B6\u6001", index ? index.vectorState : "\u672A\u5EFA\u7ACB\u7D22\u5F15"],
@@ -47099,15 +47342,14 @@ function showSlice(ctx, pane, state, slice, editing = false) {
       h("div", "ec-row", button("\u53D6\u6D88\u7F16\u8F91", () => target.dirty() ? target.reset() : showSlice(ctx, pane, state, slice), { variant: "ghost", small: true })),
       saveBar(target, async (values) => {
         ctx.guard();
-        await ctx.run("\u4FDD\u5B58\u5E76\u540C\u6B65\u5207\u7247", () => ctx.summary.editSlice(slice.id, {
+        state = await ctx.run("\u4FDD\u5B58\u5E76\u540C\u6B65\u5207\u7247", () => ctx.summary.editSlice(slice.id, {
           timestamp: values.timestamp,
           title: values.title,
           content: values.content,
           tags: lines(values.tags)
         }, slice.batch.revision));
-        target.commit();
-        await ctx.refresh();
-      }, "\u4FDD\u5B58\u5E76\u540C\u6B65")
+        slice = state.slices.find((item) => item.id === slice.id);
+      }, "\u4FDD\u5B58\u5E76\u540C\u6B65", ctx.refresh)
     ], actions);
   }
   const flags = getSettings().retrieval.recall.flagRules;
@@ -47237,15 +47479,18 @@ async function summaryRecordsPage(ctx) {
     if (action === "delete" || action === "reset") ui.selected.clear();
     await ctx.refresh();
   };
+  const collapsed = /* @__PURE__ */ new Set();
+  const isOpen = (id) => ui.query ? !collapsed.has(id) : ui.expanded.has(id);
   const batchHead = (slices, all) => {
     const batch = all[0].batch;
     const seen = visibility.get(batch.id);
-    const open4 = ui.expanded.has(batch.id) || Boolean(ui.query);
+    const open4 = isOpen(batch.id);
     const toggle = h("button", "ec-batch-toggle", icon(open4 ? "chevron-down" : "chevron-right"), h("strong", "", `\u6279\u6B21 ${batch.batchNumber}`));
     toggle.type = "button";
     toggle.setAttribute("aria-expanded", String(open4));
     toggle.addEventListener("click", () => {
-      ui.expanded.has(batch.id) ? ui.expanded.delete(batch.id) : ui.expanded.add(batch.id);
+      const toggled = ui.query ? collapsed : ui.expanded;
+      if (!toggled.delete(batch.id)) toggled.add(batch.id);
       draw();
     });
     const [label, tone] = overviewLabel(overviews.get(batch.id), ctx.summary.isRunning());
@@ -47302,6 +47547,7 @@ async function summaryRecordsPage(ctx) {
           "div",
           "ec-row",
           searchBox(ui.query, (value) => {
+            if (ui.query !== value) collapsed.clear();
             ui.query = value;
             ui.page = 0;
             draw();
@@ -47342,7 +47588,7 @@ async function summaryRecordsPage(ctx) {
       ) : null,
       visible.length ? h("div", "ec-batches", ...page.items.map((slices) => {
         const all = byBatch.get(slices[0].batch.id);
-        const open4 = ui.expanded.has(slices[0].batch.id) || Boolean(ui.query);
+        const open4 = isOpen(slices[0].batch.id);
         return h("section", "ec-batch", batchHead(slices, all), open4 ? list(slices.map((slice) => ({
           key: slice.id,
           selected: ui.open === slice.id,
@@ -47376,8 +47622,8 @@ var TRACE_STATE = { running: "\u8FD0\u884C\u4E2D", succeeded: "\u5B8C\u6210", in
 function runCard(ctx, initial) {
   const host = h("div", "ec-stack");
   let revision2 = 0;
-  const render = async (state) => {
-    const ticket = ++revision2;
+  const render = async (state, ticket) => {
+    if (ctx.signal.aborted) return;
     const pending = await ctx.summary.pendingStatus(state);
     if (ctx.signal.aborted || ticket !== revision2) return;
     const running2 = ctx.summary.isRunning();
@@ -47425,20 +47671,27 @@ function runCard(ctx, initial) {
           formModal("\u81EA\u52A8\u603B\u7ED3\u505C\u6B62\u70B9", target, async (values) => {
             ctx.guard();
             await ctx.summary.setAutomaticStopFloor(values.floor);
-            await render(await ctx.summary.load());
+            await render(await ctx.summary.load(), ++revision2);
           }, { size: "small" });
         }, { variant: "ghost", icon: "flag-checkered" }),
-        menuButtons(ctx, state)
+        menuButtons(ctx, state, running2)
       )
     );
   };
-  void render(initial);
+  if (ctx.signal.aborted) return host;
+  const update = (state) => {
+    const ticket = ++revision2;
+    void render(state, ticket).catch((error62) => {
+      if (!ctx.signal.aborted && ticket === revision2) fill(host, callout("danger", errorText(error62)));
+    });
+  };
+  update(initial);
   let latestState = initial;
   const unsubscribe = ctx.summary.subscribeProgress((state) => {
     latestState = state;
-    void render(state);
+    update(state);
   });
-  const unsubscribeActivity = ctx.summary.subscribeActivity(() => void render(latestState));
+  const unsubscribeActivity = ctx.summary.subscribeActivity(() => update(latestState));
   ctx.signal.addEventListener("abort", () => {
     unsubscribe();
     unsubscribeActivity();
@@ -47449,7 +47702,7 @@ function runCard(ctx, initial) {
     if (value) void ctx.run("\u81EA\u52A8\u603B\u7ED3", () => ctx.summary.runAutomatic(), () => ctx.summary.stop(), "summary").catch(() => void 0);
   })] }, host);
 }
-function menuButtons(ctx, state) {
+function menuButtons(ctx, state, running2) {
   return h(
     "div",
     "ec-row",
@@ -47478,7 +47731,7 @@ function menuButtons(ctx, state) {
         { label: "\u672A\u8986\u76D6\u697C\u5C42", cell: (gap) => gap.start === gap.end ? String(gap.start) : `${gap.start}\u2013${gap.end}` },
         { label: "\u6D88\u606F\u6570", cell: (gap) => String(gap.count) }
       ], gaps) : muted("\u68C0\u67E5\u70B9\u53CA\u4E4B\u524D\u6CA1\u6709\u672A\u8986\u76D6\u7684\u6D88\u606F\u3002"), { size: "small" });
-    }, { variant: "ghost", icon: "magnifying-glass", disabled: ctx.summary.isRunning() }),
+    }, { variant: "ghost", icon: "magnifying-glass", disabled: running2 }),
     button("\u4E0B\u4E00\u6279\u6B21\u7F16\u53F7", () => {
       const target = form([{ key: "number", label: "\u4E0B\u4E00\u6279\u6B21\u7F16\u53F7", type: "number", min: 1, value: state.catalog.nextBatchNumber, required: true }], { className: "is-single" });
       formModal("\u8BBE\u7F6E\u4E0B\u4E00\u6279\u6B21\u7F16\u53F7", target, async (values) => {
@@ -47486,14 +47739,17 @@ function menuButtons(ctx, state) {
         await ctx.summary.setNextBatchNumber(values.number);
         await ctx.refresh();
       }, { size: "small" });
-    }, { variant: "ghost", icon: "hashtag" })
+    }, { variant: "ghost", icon: "hashtag", disabled: running2 })
   );
 }
 async function summaryGenerationPage(ctx) {
+  if (ctx.signal.aborted) return h("div");
   const state = await ctx.summary.load();
+  if (ctx.signal.aborted) return h("div");
   const checkpoint = checkpointFloor(state.catalog.lastCommittedMessageId);
   const manual = form(floorFields(Math.min(checkpoint + 1, lastFloor()), lastFloor()), { track: false });
   const draft = (await ctx.summary.pendingStatus(state)).draft;
+  if (ctx.signal.aborted) return h("div");
   const rebuilds = ctx.summary.rebuildDrafts();
   const pendingResults = draft || rebuilds.length ? card(
     "\u5F85\u786E\u8BA4\u7684\u7ED3\u679C",
@@ -47812,6 +48068,7 @@ async function summaryHidingPage(ctx) {
       options: [["restore_first", "\u5148\u6062\u590D\u5BF9\u5E94\u7684\u539F\u6D88\u606F"], ["confirm_restore", "\u6BCF\u6B21\u8BE2\u95EE"], ["keep_hidden", "\u539F\u6D88\u606F\u4FDD\u6301\u9690\u85CF"]]
     }
   ]);
+  const refresh = () => policy.dirty() ? void 0 : ctx.refresh();
   const range = form(floorFields(0, lastFloor()), { track: false });
   const hiddenWithoutOverview = status.batches.filter((batch) => batch.hidden > 0 && !batch.overviewReady);
   return stack2(
@@ -47840,8 +48097,7 @@ async function summaryHidingPage(ctx) {
         recentBatchCount: values.recentBatchCount,
         deletionPolicy: values.deletionPolicy
       });
-      await ctx.refresh();
-    }, { scope: "chat", after: h(
+    }, { scope: "chat", afterSave: ctx.refresh, after: h(
       "div",
       "ec-row",
       button("\u91CD\u65B0\u5E94\u7528\u9690\u85CF", async () => {
@@ -47850,7 +48106,7 @@ async function summaryHidingPage(ctx) {
         ctx.guard();
         const result = await ctx.run("\u91CD\u65B0\u5E94\u7528\u9690\u85CF", () => ctx.summary.compression.reconcile(current));
         toast(result.blockedReason ?? `\u5DF2\u5E94\u7528\uFF1A\u9690\u85CF ${result.hidden} \u6761\uFF0C\u56FA\u5B9A\u53EF\u89C1 ${result.pinned} \u6761\u3002`, result.blockedReason ? "warning" : "success");
-        await ctx.refresh();
+        await refresh();
       }, { icon: "arrows-rotate", small: true }),
       button("\u5168\u90E8\u91CD\u65B0\u9690\u85CF", async () => {
         if (!await confirmAction({
@@ -47863,7 +48119,7 @@ async function summaryHidingPage(ctx) {
         ctx.guard();
         const result = await ctx.run("\u5168\u90E8\u91CD\u65B0\u9690\u85CF", () => ctx.summary.compression.recompressAll(current));
         toast(result.blockedReason ?? `\u5DF2\u91CD\u65B0\u9690\u85CF\uFF1A\u9690\u85CF ${result.hidden} \u6761\uFF0C\u56FA\u5B9A\u53EF\u89C1 ${result.pinned} \u6761\u3002`, result.blockedReason ? "warning" : "success");
-        await ctx.refresh();
+        await refresh();
       }, { icon: "eye-slash", small: true })
     ) }),
     card(
@@ -47877,13 +48133,13 @@ async function summaryHidingPage(ctx) {
           if (!await confirmAction({ title: "\u6062\u590D\u6240\u6709\u7531 Echoes \u9690\u85CF\u7684\u539F\u6D88\u606F\uFF1F", confirmLabel: "\u6062\u590D" })) return;
           ctx.guard();
           await ctx.summary.compression.restoreAll(state);
-          await ctx.refresh();
+          await refresh();
         }, { icon: "eye" }),
         button("\u6062\u590D\u6240\u9009\u8303\u56F4", async () => {
           const values = range.values();
           ctx.guard();
           await ctx.summary.compression.restoreRange(state, values.start, values.end);
-          await ctx.refresh();
+          await refresh();
         }, { variant: "primary", icon: "eye" })
       )
     )
@@ -48219,11 +48475,21 @@ function previewCleanup(ctx, state) {
     await ctx.refresh();
   } } });
 }
-async function statusCurrentPage(ctx) {
+async function statusCurrentPage(page) {
+  const body = h("div");
+  const ctx = { ...page, refresh: async () => {
+    if (body.querySelector('[data-dirty="true"]')) {
+      toast("\u5DF2\u4FDD\u7559\u672A\u4FDD\u5B58\u7684 YAML \u4FEE\u6539\uFF0C\u6682\u672A\u5237\u65B0\u5F53\u524D\u72B6\u6001\u3002", "info");
+      return;
+    }
+    await page.refresh();
+  } };
+  if (ctx.signal.aborted) return body;
   const state = await statusCoordinator.load();
+  if (ctx.signal.aborted) return h("div");
   const current = statusCoordinator.current(state);
-  const value = current?.snapshot.state ?? state.catalog.profile.initialState;
-  const token = statusCoordinator.manualStateToken(state);
+  let value = current?.snapshot.state ?? state.catalog.profile.initialState;
+  let token = statusCoordinator.manualStateToken(state);
   const view = ctx.memo("status-view", () => ({ mode: "tree" }));
   const sync = async (force) => {
     ctx.guard();
@@ -48239,7 +48505,6 @@ async function statusCurrentPage(ctx) {
     else toast(`\u72B6\u6001\u5DF2\u540C\u6B65\uFF0C\u5FEB\u7167\u5BF9\u5E94\u6D88\u606F ${snapshot.targetMessageId}\u3002`, "success");
     await ctx.refresh();
   };
-  const body = h("div");
   const draw = () => {
     if (view.mode === "tree") {
       fill(body, stateTree(value));
@@ -48248,10 +48513,11 @@ async function statusCurrentPage(ctx) {
     const editor = form([{ key: "yaml", label: "\u5F53\u524D\u72B6\u6001 YAML", type: "code", rows: 22, value: renderStatusYaml(value) }], { className: "is-single" });
     fill(body, editor.node, saveBar(editor, async (values) => {
       ctx.guard();
-      await statusCoordinator.saveManualState(statusCoordinator.parseYaml(values.yaml), "manual", token);
-      editor.commit();
-      await ctx.refresh();
-    }, "\u6821\u9A8C\u5E76\u4FDD\u5B58"));
+      const saved = await statusCoordinator.saveManualState(statusCoordinator.parseYaml(values.yaml), "manual", token);
+      value = saved.state;
+      const latest = statusCoordinator.current(state)?.snapshot;
+      if (latest?.snapshotId === saved.snapshotId && latest.revision === saved.revision) token = statusCoordinator.manualStateToken(state);
+    }, "\u6821\u9A8C\u5E76\u4FDD\u5B58", ctx.refresh));
   };
   const modes = () => tabStrip("\u72B6\u6001\u663E\u793A\u65B9\u5F0F", [{ id: "tree", label: "\u5B57\u6BB5" }, { id: "yaml", label: "YAML \u7F16\u8F91" }], view.mode, async (id) => {
     if (body.querySelector('[data-dirty="true"]') && !await confirmAction({ title: "\u653E\u5F03\u672A\u4FDD\u5B58\u7684 YAML \u4FEE\u6539\uFF1F", danger: true, confirmLabel: "\u653E\u5F03" })) return;
@@ -48264,6 +48530,7 @@ async function statusCurrentPage(ctx) {
   const trace = statusCoordinator.trace;
   const plan = planStatusInjection(state.catalog, value);
   const undo = await statusCoordinator.tidyUndo(state);
+  if (ctx.signal.aborted) return h("div");
   const tidy = async () => {
     ctx.guard();
     const proposal = await ctx.run("\u6574\u7406\u72B6\u6001", () => statusCoordinator.tidy(), () => statusCoordinator.stop(), "status");
@@ -48411,8 +48678,8 @@ async function statusVariablesPage(ctx) {
       { key: "extraKind", label: "\u989D\u5916\u503C", type: "select", value: variable?.extra.kind ?? "number", options: [["number", "\u56FA\u5B9A\u6570\u503C"], ["formula", "\u516C\u5F0F"]] },
       { key: "extraNumber", label: "\u989D\u5916\u6570\u503C", type: "number", step: "any", required: true, value: variable?.extra.kind === "number" ? variable.extra.value : 0 },
       { key: "extraFormula", label: "\u989D\u5916\u516C\u5F0F", type: "code", rows: 3, required: true, value: variable?.extra.kind === "formula" ? variable.extra.value : "", hint: FORMULA_HINT },
-      { key: "refVariable", label: "\u63D2\u5165\u5F15\u7528\uFF1A\u53D8\u91CF", type: "select", options: referencable.map((item) => [item.name, item.name]) },
-      { key: "refPart", label: "\u63D2\u5165\u5F15\u7528\uFF1A\u53D6\u503C", type: "select", options: [["base", "\u57FA\u7840\u503C"], ["final", "\u6700\u7EC8\u503C"]] }
+      { key: "refVariable", label: "\u63D2\u5165\u5F15\u7528\uFF1A\u53D8\u91CF", type: "select", value: referencable[0]?.name, options: referencable.map((item) => [item.name, item.name]) },
+      { key: "refPart", label: "\u63D2\u5165\u5F15\u7528\uFF1A\u53D6\u503C", type: "select", value: "base", options: [["base", "\u57FA\u7840\u503C"], ["final", "\u6700\u7EC8\u503C"]] }
     ]);
     const sync = () => {
       const computed = target.control("type").value === "computed";
@@ -48655,7 +48922,7 @@ async function statusSettingsPage(ctx) {
     { key: "description", label: "\u8BF4\u660E", type: "textarea", rows: 2, value: profile.description },
     { key: "initial", label: "\u521D\u59CB\u72B6\u6001 YAML", type: "code", rows: 14, value: renderStatusYaml(profile.initialState) }
   ]);
-  const templates = getSettings().statusTemplates;
+  const templates = h("div");
   const templateRecord = (name, latestProfile) => ({
     name,
     description: latestProfile.description,
@@ -48665,6 +48932,7 @@ async function statusSettingsPage(ctx) {
     validation: latestProfile.validation,
     injection: latestProfile.injection
   });
+  drawTemplates();
   return stack2(
     callout(
       "info",
@@ -48719,10 +48987,13 @@ async function statusSettingsPage(ctx) {
           const next = getSettings();
           next.statusTemplates.push({ id: uid("status_template"), ...templateRecord(values.name, fresh), builtIn: false, version: 1, createdAt: nowIso(), updatedAt: nowIso() });
           saveSettings(next);
-          await ctx.refresh();
+          drawTemplates();
         }, { size: "small" });
       }, { small: true, icon: "plus" })
-    ] }, table([
+    ] }, templates)
+  );
+  function drawTemplates() {
+    templates.replaceChildren(table([
       { label: "\u6A21\u677F", cell: (template2) => h(
         "div",
         "ec-cell-stack",
@@ -48734,7 +49005,7 @@ async function statusSettingsPage(ctx) {
         "div",
         "ec-row",
         button("\u5E94\u7528", async () => {
-          if (!await confirmAction({ title: `\u5E94\u7528\u6A21\u677F\u300C${template2.name}\u300D\uFF1F`, message: "\u4F1A\u66FF\u6362\u5F53\u524D\u804A\u5929\u7684\u6574\u5957\u72B6\u6001\u914D\u7F6E\uFF0C\u5DF2\u6709\u7684\u72B6\u6001\u5FEB\u7167\u4E0D\u53D8\u3002", confirmLabel: "\u5E94\u7528" })) return;
+          if (!await confirmAction({ title: `\u5E94\u7528\u6A21\u677F\u300C${template2.name}\u300D\uFF1F`, message: "\u4F1A\u66FF\u6362\u5F53\u524D\u804A\u5929\u7684\u6574\u5957\u72B6\u6001\u914D\u7F6E\u5E76\u653E\u5F03\u672A\u4FDD\u5B58\u7684\u914D\u7F6E\u4FEE\u6539\uFF0C\u5DF2\u6709\u7684\u72B6\u6001\u5FEB\u7167\u4E0D\u53D8\u3002", confirmLabel: "\u5E94\u7528" })) return;
           ctx.guard();
           await statusCoordinator.worldbook.saveConfiguration(state.worldbookName, { profile: instantiateStatusProfile(template2) });
           await ctx.refresh();
@@ -48747,19 +49018,19 @@ async function statusSettingsPage(ctx) {
             const next = getSettings();
             next.statusTemplates = next.statusTemplates.map((item) => item.id === template2.id ? { ...item, ...templateRecord(item.name, fresh), description: item.description, version: item.version + 1, updatedAt: nowIso() } : item);
             saveSettings(next);
-            await ctx.refresh();
+            drawTemplates();
           } },
           { label: "\u5220\u9664", icon: "trash", danger: true, onSelect: async () => {
             if (!await confirmAction({ title: `\u5220\u9664\u6A21\u677F\u300C${template2.name}\u300D\uFF1F`, danger: true, confirmLabel: "\u5220\u9664" })) return;
             const next = getSettings();
             next.statusTemplates = next.statusTemplates.filter((item) => item.id !== template2.id);
             saveSettings(next);
-            await ctx.refresh();
+            drawTemplates();
           } }
         ])
       ) }
-    ], templates))
-  );
+    ], getSettings().statusTemplates));
+  }
 }
 
 // src/extension/ui/pages/recall/strategy.ts
@@ -48883,8 +49154,8 @@ function recallQueryPage(_ctx) {
 // src/extension/ui/pages/recall/sources.ts
 init_settings();
 var weightSpecs = (add = 0, multiply = 0) => [
-  { key: "addWeight", label: "\u52A0\u6743\u91CD", type: "number", min: -1, max: 1, step: 0.01, value: add, hint: "\u76F4\u63A5\u52A0\u5230\u5206\u6570\u4E0A" },
-  { key: "multiplyWeight", label: "\u4E58\u6743\u91CD", type: "number", min: 0, max: 10, step: 0.01, value: multiply, hint: "0 \u8868\u793A\u4E0D\u542F\u7528" }
+  { key: "addWeight", label: "\u52A0\u6743\u91CD", type: "number", required: true, min: -1, max: 1, step: 0.01, value: add, hint: "\u76F4\u63A5\u52A0\u5230\u5206\u6570\u4E0A" },
+  { key: "multiplyWeight", label: "\u4E58\u6743\u91CD", type: "number", required: true, min: 0, max: 10, step: 0.01, value: multiply, hint: "0 \u8868\u793A\u4E0D\u542F\u7528" }
 ];
 function sourcesCard(ctx, state) {
   const own2 = state.catalog.namespaceId;
@@ -48900,23 +49171,36 @@ function sourcesCard(ctx, state) {
     },
     ...structuredClone(state.catalog.attachedRecallSources).map((source) => ({ ...source, addWeight: source.addWeight ?? 0 }))
   ].sort((a, b) => a.order - b.order);
+  let baseline = structuredClone(sources2);
+  let edits = 0;
   const host = h("div", "ec-stack");
   const bar = h("div", "ec-savebar", h("span", "ec-savebar-text", "\u6765\u6E90\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539"), h(
     "div",
     "ec-row",
-    button("\u653E\u5F03", () => ctx.refresh(), { variant: "ghost", small: true }),
+    button("\u653E\u5F03", () => {
+      edits++;
+      sources2 = structuredClone(baseline);
+      dirty(false);
+      draw();
+    }, { variant: "ghost", small: true }),
     button("\u4FDD\u5B58", async () => {
       ctx.guard();
+      const version2 = edits;
+      const snapshot = sources2.map((source, order) => ({ ...source, order }));
       const fresh = await ctx.summary.load();
-      sources2 = sources2.map((source, order) => ({ ...source, order }));
-      const current = sources2.find((source) => source.namespaceId === own2);
+      const current = snapshot.find((source) => source.namespaceId === own2);
       await ctx.summary.store.saveRecallConfiguration(fresh.worldbookName, {
         enabled: fresh.catalog.recallEnabled,
         weight: current.weight,
         addWeight: current.addWeight,
         order: current.order,
-        attachedSources: sources2.filter((source) => source.namespaceId !== own2)
+        attachedSources: snapshot.filter((source) => source.namespaceId !== own2)
       });
+      baseline = snapshot;
+      if (version2 !== edits) {
+        dirty(true);
+        return;
+      }
       dirty(false);
       toast("\u5DF2\u4FDD\u5B58", "success");
     }, { variant: "primary", small: true, icon: "floppy-disk" })
@@ -48927,6 +49211,7 @@ function sourcesCard(ctx, state) {
     else delete host.dataset.dirty;
   };
   const changed = () => {
+    edits++;
     dirty(true);
     draw();
   };
@@ -48940,8 +49225,8 @@ function sourcesCard(ctx, state) {
     }) },
     { label: "", className: "is-actions", cell: (source, index) => menu(`${source.chatId} \u7684\u64CD\u4F5C`, [
       { label: "\u8BBE\u7F6E\u6743\u91CD", icon: "sliders", onSelect: () => formModal("\u6765\u6E90\u6743\u91CD", form(weightSpecs(source.addWeight, source.weight), { className: "is-single" }), (values) => {
-        source.addWeight = values.addWeight;
-        source.weight = values.multiplyWeight;
+        source.addWeight = Number.isFinite(values.addWeight) ? values.addWeight : 0;
+        source.weight = Number.isFinite(values.multiplyWeight) ? values.multiplyWeight : 0;
         changed();
       }, { size: "small" }) },
       { label: "\u4E0A\u79FB", icon: "arrow-up", disabled: index === 0, onSelect: () => {
@@ -48964,7 +49249,14 @@ function sourcesCard(ctx, state) {
     button("\u9644\u52A0\u804A\u5929", async () => {
       const available = (await ctx.summary.store.listAvailableSources()).filter((item) => !sources2.some((source) => source.namespaceId === item.catalog.namespaceId));
       if (!available.length) throw new Error("\u6CA1\u6709\u53EF\u4EE5\u9644\u52A0\u7684\u5176\u4ED6\u804A\u5929\u603B\u7ED3\u3002");
-      const target = form([{ key: "source", label: "\u804A\u5929", type: "select", options: available.map((item) => [item.catalog.namespaceId, item.catalog.chatId]) }], { className: "is-single" });
+      const target = form([{
+        key: "source",
+        label: "\u804A\u5929",
+        type: "select",
+        value: available[0].catalog.namespaceId,
+        required: true,
+        options: available.map((item) => [item.catalog.namespaceId, item.catalog.chatId])
+      }], { className: "is-single" });
       formModal("\u9644\u52A0\u53EC\u56DE\u6765\u6E90", target, (values) => {
         const item = available.find((candidate) => candidate.catalog.namespaceId === values.source);
         sources2.push({
@@ -48983,7 +49275,7 @@ function sourcesCard(ctx, state) {
 }
 async function recallSourcesPage(ctx) {
   const state = await ctx.summary.load();
-  const flags = getSettings().retrieval.recall.flagRules;
+  const flags = h("div");
   const editFlag = (flag) => formModal(flag ? `\u7F16\u8F91\u6807\u5FD7 \xB7 ${flag.name}` : "\u65B0\u589E\u6807\u5FD7", form([
     { key: "name", label: "\u6807\u5FD7\u540D\u79F0", value: flag?.name ?? "", required: true },
     ...weightSpecs(flag?.addWeight, flag?.multiplyWeight),
@@ -49007,7 +49299,7 @@ async function recallSourcesPage(ctx) {
     updateRecall((recall) => {
       recall.flagRules = flag ? recall.flagRules.map((item) => item.id === flag.id ? next : item) : [...recall.flagRules, next];
     });
-    await ctx.refresh();
+    drawFlags();
   });
   const pool = form([{
     key: "maximum",
@@ -49019,33 +49311,44 @@ async function recallSourcesPage(ctx) {
     required: true,
     hint: "0 \u8868\u793A\u5173\u95ED\u989D\u5916\u53EC\u56DE\u6C60"
   }]);
-  const entries = state.catalog.recallPool?.entries ?? [];
+  const drawFlags = () => fill(flags, table([
+    { label: "\u6807\u5FD7", cell: (flag) => flag.name },
+    { label: "\u52A0\u6743\u91CD", cell: (flag) => flag.addWeight.toFixed(2) },
+    { label: "\u4E58\u6743\u91CD", cell: (flag) => flag.multiplyWeight.toFixed(2) },
+    { label: "\u989D\u5916\u6EDE\u7559", cell: (flag) => `${flag.retentionTurns} \u56DE\u5408` },
+    { label: "", className: "is-actions", cell: (flag) => menu(`${flag.name} \u7684\u64CD\u4F5C`, [
+      { label: "\u7F16\u8F91", icon: "pen", onSelect: () => editFlag(flag) },
+      { label: "\u5220\u9664", icon: "trash", danger: true, onSelect: async () => {
+        if (!await confirmAction({ title: `\u5220\u9664\u6807\u5FD7\u300C${flag.name}\u300D\uFF1F`, message: "\u5207\u7247\u4E0A\u7684\u8FD9\u4E2A\u6807\u5FD7\u4F1A\u5931\u53BB\u4F5C\u7528\u3002", danger: true, confirmLabel: "\u5220\u9664" })) return;
+        updateRecall((recall) => {
+          recall.flagRules = recall.flagRules.filter((item) => item.id !== flag.id);
+        });
+        drawFlags();
+      } }
+    ]) }
+  ], getSettings().retrieval.recall.flagRules, { empty: "\u8FD8\u6CA1\u6709\u4EBA\u5DE5\u6807\u5FD7\u3002" }));
+  drawFlags();
+  const poolHost = h("div", "ec-stack");
+  const drawPool = (current) => {
+    const entries = current.catalog.recallPool?.entries ?? [];
+    fill(poolHost, table([
+      { label: "\u5207\u7247", cell: (entry) => current.slices.find((slice) => slice.id === entry.sliceId)?.title ?? entry.sliceId },
+      { label: "\u6765\u6E90", cell: (entry) => entry.namespaceId === current.catalog.namespaceId ? "\u5F53\u524D\u804A\u5929" : current.catalog.attachedRecallSources.find((source) => source.namespaceId === entry.namespaceId)?.chatId ?? entry.namespaceId },
+      { label: "\u5269\u4F59\u56DE\u5408", cell: (entry) => String(entry.remaining) }
+    ], entries, { empty: "\u989D\u5916\u53EC\u56DE\u6C60\u76EE\u524D\u662F\u7A7A\u7684\u3002" }), entries.length ? h("div", "ec-row", button("\u6E05\u7A7A\u53EC\u56DE\u6C60", async () => {
+      ctx.guard();
+      await ctx.summary.store.saveRecallPool(current.worldbookName, { floorKey: "", entries: [], replay: [] }, ctx.guard);
+      drawPool(await ctx.summary.load());
+    }, { variant: "danger", small: true, icon: "trash" })) : null);
+  };
+  drawPool(state);
   return stack2(
     sourcesCard(ctx, state),
-    card(
-      "\u4EBA\u5DE5\u6807\u5FD7",
-      {
-        scope: "global",
-        description: "\u5728\u603B\u7ED3\u5207\u7247\u4E0A\u8BBE\u7F6E\u6807\u5FD7\uFF0C\u53EC\u56DE\u65F6\u6309\u6807\u5FD7\u8C03\u6574\u5206\u6570\u6216\u5EF6\u957F\u6EDE\u7559\u3002",
-        actions: [button("\u65B0\u589E\u6807\u5FD7", () => editFlag(), { small: true, icon: "plus" })]
-      },
-      table([
-        { label: "\u6807\u5FD7", cell: (flag) => flag.name },
-        { label: "\u52A0\u6743\u91CD", cell: (flag) => flag.addWeight.toFixed(2) },
-        { label: "\u4E58\u6743\u91CD", cell: (flag) => flag.multiplyWeight.toFixed(2) },
-        { label: "\u989D\u5916\u6EDE\u7559", cell: (flag) => `${flag.retentionTurns} \u56DE\u5408` },
-        { label: "", className: "is-actions", cell: (flag) => menu(`${flag.name} \u7684\u64CD\u4F5C`, [
-          { label: "\u7F16\u8F91", icon: "pen", onSelect: () => editFlag(flag) },
-          { label: "\u5220\u9664", icon: "trash", danger: true, onSelect: async () => {
-            if (!await confirmAction({ title: `\u5220\u9664\u6807\u5FD7\u300C${flag.name}\u300D\uFF1F`, message: "\u5207\u7247\u4E0A\u7684\u8FD9\u4E2A\u6807\u5FD7\u4F1A\u5931\u53BB\u4F5C\u7528\u3002", danger: true, confirmLabel: "\u5220\u9664" })) return;
-            updateRecall((recall) => {
-              recall.flagRules = recall.flagRules.filter((item) => item.id !== flag.id);
-            });
-            await ctx.refresh();
-          } }
-        ]) }
-      ], flags, { empty: "\u8FD8\u6CA1\u6709\u4EBA\u5DE5\u6807\u5FD7\u3002" })
-    ),
+    card("\u4EBA\u5DE5\u6807\u5FD7", {
+      scope: "global",
+      description: "\u5728\u603B\u7ED3\u5207\u7247\u4E0A\u8BBE\u7F6E\u6807\u5FD7\uFF0C\u53EC\u56DE\u65F6\u6309\u6807\u5FD7\u8C03\u6574\u5206\u6570\u6216\u5EF6\u957F\u6EDE\u7559\u3002",
+      actions: [button("\u65B0\u589E\u6807\u5FD7", () => editFlag(), { small: true, icon: "plus" })]
+    }, flags),
     formCard("\u989D\u5916\u53EC\u56DE\u6C60", pool, async (values) => {
       ctx.guard();
       updateRecall((recall) => {
@@ -49063,20 +49366,8 @@ async function recallSourcesPage(ctx) {
         saved.replay = saved.replay.filter((item) => !evicted.has(`${item.namespaceId}:${item.sliceId}`)).slice(0, values.maximum);
         await ctx.summary.store.saveRecallPool(fresh.worldbookName, saved, ctx.guard);
       }
-      await ctx.refresh();
-    }, {
-      scope: "global",
-      description: "\u5E26\u6EDE\u7559\u56DE\u5408\u7684\u5207\u7247\u88AB\u53EC\u56DE\u540E\u4F1A\u5728\u8FD9\u91CC\u4FDD\u7559\u51E0\u8F6E\uFF0C\u5373\u4F7F\u540E\u7EED\u67E5\u8BE2\u6CA1\u6709\u547D\u4E2D\u3002",
-      after: h("div", "ec-stack", table([
-        { label: "\u5207\u7247", cell: (entry) => state.slices.find((slice) => slice.id === entry.sliceId)?.title ?? entry.sliceId },
-        { label: "\u6765\u6E90", cell: (entry) => entry.namespaceId === state.catalog.namespaceId ? "\u5F53\u524D\u804A\u5929" : state.catalog.attachedRecallSources.find((source) => source.namespaceId === entry.namespaceId)?.chatId ?? entry.namespaceId },
-        { label: "\u5269\u4F59\u56DE\u5408", cell: (entry) => String(entry.remaining) }
-      ], entries, { empty: "\u989D\u5916\u53EC\u56DE\u6C60\u76EE\u524D\u662F\u7A7A\u7684\u3002" }), entries.length ? h("div", "ec-row", button("\u6E05\u7A7A\u53EC\u56DE\u6C60", async () => {
-        ctx.guard();
-        await ctx.summary.store.saveRecallPool(state.worldbookName, { floorKey: "", entries: [], replay: [] }, ctx.guard);
-        await ctx.refresh();
-      }, { variant: "danger", small: true, icon: "trash" })) : null)
-    })
+      drawPool(fresh);
+    }, { scope: "global", description: "\u5E26\u6EDE\u7559\u56DE\u5408\u7684\u5207\u7247\u88AB\u53EC\u56DE\u540E\u4F1A\u5728\u8FD9\u91CC\u4FDD\u7559\u51E0\u8F6E\uFF0C\u5373\u4F7F\u540E\u7EED\u67E5\u8BE2\u6CA1\u6709\u547D\u4E2D\u3002", after: poolHost })
   );
 }
 
@@ -49727,21 +50018,40 @@ function discussionPage(ctx) {
     if (!run || !isRegenerable(run)) return;
     return { run, laterTurns: history.length - index - 1 };
   };
+  const confirmRegeneration = async (laterTurns, saving) => {
+    const dirty = [...views.values()].some((view) => [view.userEditor, view.replyEditor].some((editor) => editor !== saving && editor.root.dataset.dirty === "true"));
+    if (!laterTurns && !dirty) return true;
+    const label = saving ? "\u4FDD\u5B58\u5E76\u91CD\u65B0\u751F\u6210" : "\u91CD\u65B0\u751F\u6210";
+    return confirmAction({
+      title: `${label}\u56DE\u590D\uFF1F`,
+      confirmLabel: label,
+      message: [
+        saving ? "\u5C06\u4FDD\u5B58\u4FEE\u6539\u540E\u7684\u7528\u6237\u6D88\u606F\u3002" : "",
+        dirty ? "\u5C06\u653E\u5F03\u5176\u4ED6\u672A\u4FDD\u5B58\u7684\u6D88\u606F\u7F16\u8F91\u3002" : "",
+        laterTurns ? `\u4EC5\u5728\u91CD\u65B0\u751F\u6210\u6210\u529F\u540E\uFF0C\u624D\u4F1A\u79FB\u9664\u5176\u540E\u7684 ${laterTurns} \u8F6E\u95EE\u7B54\u3002` : ""
+      ].join("")
+    });
+  };
+  const closeEditors = () => {
+    for (const view of views.values()) {
+      view.editing.user = view.editing.assistant = false;
+      view.userEditor.clearDirty();
+      view.replyEditor.clearDirty();
+    }
+    render();
+  };
   const regenerate = async (runId) => {
     ctx.guard();
     const target = regenerationTarget(runId);
     if (!target) return;
     const { laterTurns } = target;
-    if (laterTurns > 0 && !await confirmAction({
-      title: "\u91CD\u65B0\u751F\u6210\u56DE\u590D\uFF1F",
-      confirmLabel: "\u91CD\u65B0\u751F\u6210",
-      message: `\u4EC5\u5728\u91CD\u65B0\u751F\u6210\u6210\u529F\u540E\uFF0C\u624D\u4F1A\u79FB\u9664\u5176\u540E\u7684 ${laterTurns} \u8F6E\u95EE\u7B54\u3002`
-    })) return;
+    if (!await confirmRegeneration(laterTurns)) return;
     ctx.guard();
     const current = regenerationTarget(runId);
     if (!current || current.run !== target.run || current.laterTurns !== laterTurns) {
       throw new Error("\u8BA8\u8BBA\u8BB0\u5F55\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4\u3002");
     }
+    closeEditors();
     await discussionCoordinator.regenerate(runId);
   };
   const views = /* @__PURE__ */ new Map();
@@ -49788,20 +50098,14 @@ function discussionPage(ctx) {
     const target = regenerationTarget(runId);
     if (!target) return;
     const { laterTurns } = target;
-    if (laterTurns > 0 && !await confirmAction({
-      title: "\u4FDD\u5B58\u5E76\u91CD\u65B0\u751F\u6210\u56DE\u590D\uFF1F",
-      confirmLabel: "\u4FDD\u5B58\u5E76\u91CD\u65B0\u751F\u6210",
-      message: `\u5C06\u4FDD\u5B58\u4FEE\u6539\u540E\u7684\u7528\u6237\u6D88\u606F\uFF0C\u5E76\u4EC5\u5728\u91CD\u65B0\u751F\u6210\u6210\u529F\u540E\u79FB\u9664\u5176\u540E\u7684 ${laterTurns} \u8F6E\u95EE\u7B54\u3002`
-    })) return;
+    if (!await confirmRegeneration(laterTurns, view.userEditor)) return;
     ctx.guard();
     const current = regenerationTarget(runId);
     if (!current || current.run !== target.run || current.laterTurns !== laterTurns) {
       throw new Error("\u8BA8\u8BBA\u8BB0\u5F55\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4\u3002");
     }
     discussionCoordinator.editMessage(runId, "user", nextPrompt);
-    view.editing.user = false;
-    view.userEditor.clearDirty();
-    render();
+    closeEditors();
     await discussionCoordinator.regenerate(runId);
   };
   const render = () => {
@@ -49970,7 +50274,7 @@ function discussionPage(ctx) {
       view.replyEdit.disabled = blocked2;
       view.replyEditor.save.disabled = blocked2;
       view.regenerate.hidden = !editable;
-      view.regenerate.disabled = blocked2;
+      view.regenerate.disabled = blocked2 || view.editing.user || view.editing.assistant;
       const decisionRequired = run.status === "decision_required";
       view.resume.hidden = !decisionRequired || !run.result?.decisionRequired?.nextEndpointId;
       view.resume.disabled = Boolean(running2);
@@ -50024,7 +50328,7 @@ function discussionPage(ctx) {
 // src/extension/ui/pages/discussion/presets.ts
 init_discussion();
 init_settings();
-function discussionPresetsPage(ctx) {
+function discussionPresetsPage() {
   const discussion = getSettings().discussion;
   const system = form([{
     key: "systemPrompt",
@@ -50035,25 +50339,24 @@ function discussionPresetsPage(ctx) {
     required: true,
     hint: "\u9644\u5728\u5B8C\u6574\u7684\u804A\u5929\u4E0A\u4E0B\u6587\u4E4B\u540E\uFF0C\u8BA9\u4E3B\u6A21\u578B\u6682\u505C\u626E\u6F14\u3001\u8FDB\u5165\u8BA8\u8BBA"
   }], { className: "is-single" });
+  const list2 = h("div");
+  const draw = () => list2.replaceChildren(table([
+    { label: "\u540D\u79F0", cell: (preset) => h("strong", "", preset.name) },
+    { label: "\u5B57\u6570", cell: (preset) => String(preset.content.length) },
+    { label: "", className: "is-actions", cell: (preset) => menu(`${preset.name} \u7684\u64CD\u4F5C`, [
+      { label: "\u4FEE\u6539", icon: "pen", onSelect: () => editPreset(preset.id, preset.content, draw) },
+      { label: "\u5220\u9664", icon: "trash", danger: true, onSelect: async () => {
+        if (!await confirmAction({ title: `\u5220\u9664\u9884\u8BBE\u300C${preset.name}\u300D\uFF1F`, danger: true, confirmLabel: "\u5220\u9664" })) return;
+        saveDiscussion((settings) => {
+          settings.presets = settings.presets.filter((item) => item.id !== preset.id);
+        });
+        draw();
+      } }
+    ]) }
+  ], getSettings().discussion.presets, { empty: "\u8FD8\u6CA1\u6709\u8BA8\u8BBA\u9884\u8BBE\u3002" }));
+  draw();
   return stack2(
-    card(
-      "\u7528\u6237\u63D0\u793A\u8BCD\u9884\u8BBE",
-      { scope: "global", actions: [button("\u65B0\u589E\u9884\u8BBE", () => editPreset(void 0, "", () => ctx.refresh()), { small: true, icon: "plus" })] },
-      table([
-        { label: "\u540D\u79F0", cell: (preset) => h("strong", "", preset.name) },
-        { label: "\u5B57\u6570", cell: (preset) => String(preset.content.length) },
-        { label: "", className: "is-actions", cell: (preset) => menu(`${preset.name} \u7684\u64CD\u4F5C`, [
-          { label: "\u4FEE\u6539", icon: "pen", onSelect: () => editPreset(preset.id, preset.content, () => ctx.refresh()) },
-          { label: "\u5220\u9664", icon: "trash", danger: true, onSelect: async () => {
-            if (!await confirmAction({ title: `\u5220\u9664\u9884\u8BBE\u300C${preset.name}\u300D\uFF1F`, danger: true, confirmLabel: "\u5220\u9664" })) return;
-            saveDiscussion((settings) => {
-              settings.presets = settings.presets.filter((item) => item.id !== preset.id);
-            });
-            await ctx.refresh();
-          } }
-        ]) }
-      ], discussion.presets, { empty: "\u8FD8\u6CA1\u6709\u8BA8\u8BBA\u9884\u8BBE\u3002" })
-    ),
+    card("\u7528\u6237\u63D0\u793A\u8BCD\u9884\u8BBE", { scope: "global", actions: [button("\u65B0\u589E\u9884\u8BBE", () => editPreset(void 0, "", draw), { small: true, icon: "plus" })] }, list2),
     formCard("\u7CFB\u7EDF\u63D0\u793A\u8BCD", system, (values) => saveDiscussion((settings) => {
       settings.systemPrompt = values.systemPrompt;
     }), {
@@ -50370,9 +50673,10 @@ async function editEndpoint(kind, group, current, job, done) {
   ]);
   const catalog = modelCatalog(target.control("model"), false);
   let version2 = 0;
+  const auth = (credentialId) => credentialId ? { credentialId } : current?.apiKey ? { apiKey: current.apiKey } : {};
   const input2 = () => ({
     baseUrl: target.control("baseUrl").value,
-    credentialId: target.control("credentialId").value || void 0,
+    ...auth(target.control("credentialId").value),
     timeoutMs: Number(target.control("timeoutMs").value),
     allowPrivateNetwork: target.control("allowPrivateNetwork").checked
   });
@@ -50394,14 +50698,8 @@ async function editEndpoint(kind, group, current, job, done) {
     const { credentialId, ...rest } = values;
     const fresh = groupsOf(getSettings(), kind).find((item) => item.id === group.id);
     if (!fresh) throw new Error("\u7AEF\u70B9\u7EC4\u5DF2\u88AB\u5220\u9664\u3002");
-    const legacyApiKey = !credentialId && current?.apiKey ? current.apiKey : void 0;
-    const endpoint = {
-      ...rest,
-      id: current?.id ?? uid("endpoint"),
-      order: current?.order ?? fresh.endpoints.length,
-      ...credentialId ? { credentialId } : {},
-      ...legacyApiKey ? { apiKey: legacyApiKey } : {}
-    };
+    const order = current?.order ?? fresh.endpoints.reduce((max, ep) => Math.max(max, ep.order), -1) + 1;
+    const endpoint = { ...rest, id: current?.id ?? uid("endpoint"), order, ...auth(credentialId) };
     writeGroup(kind, { ...fresh, endpoints: current ? fresh.endpoints.map((item) => item.id === current.id ? endpoint : item) : [...fresh.endpoints, endpoint] });
     await done();
   }, { size: "large", extra: [fetchButton], after: h(
@@ -50485,7 +50783,8 @@ function endpointsPage(kind) {
             { label: "\u5220\u9664", icon: "trash", danger: true, onSelect: async () => {
               if (!await confirmAction({ title: `\u5220\u9664\u7AEF\u70B9\u300C${endpoint.name}\u300D\uFF1F`, danger: true, confirmLabel: "\u5220\u9664" })) return;
               const latest = freshGroup();
-              writeGroup(kind, { ...latest, endpoints: latest.endpoints.filter((item) => item.id !== endpoint.id) });
+              const remaining = latest.endpoints.filter((item) => item.id !== endpoint.id).sort((a, b) => a.order - b.order);
+              writeGroup(kind, { ...latest, endpoints: remaining.map((item, order) => ({ ...item, order })) });
               await done();
             } }
           ])
@@ -50507,6 +50806,15 @@ function endpointsPage(kind) {
 // src/extension/ui/pages/api/credentials.ts
 init_client();
 init_settings();
+async function migrateLegacyCredentials() {
+  const pending = legacyCredentialEndpoints();
+  for (let offset = 0; offset < pending.length; offset += 100) {
+    const batch = pending.slice(offset, offset + 100);
+    const bindings = batch.map(({ kind, containerId, endpointId }) => ({ kind, containerId, endpointId, credentialId: uid("credential") }));
+    await echoesApi.migrateCredentials(batch.map((endpoint, index) => ({ id: bindings[index].credentialId, name: endpoint.endpointName, secret: endpoint.apiKey })));
+    applyCredentialMigration(bindings);
+  }
+}
 async function credentialsPage(ctx) {
   const credentials = await echoesApi.listCredentials();
   const done = () => ctx.refresh();
@@ -50529,9 +50837,7 @@ async function credentialsPage(ctx) {
   return stack2(
     legacy.length ? callout("warning", `\u6709 ${legacy.length} \u4E2A\u7AEF\u70B9\u7684\u5BC6\u94A5\u8FD8\u4EE5\u660E\u6587\u4FDD\u5B58\u5728\u6D4F\u89C8\u5668\u8BBE\u7F6E\u4E2D\u3002`, button("\u8FC1\u79FB\u5230\u670D\u52A1\u7AEF", async () => {
       if (!await confirmAction({ title: "\u628A\u65E7\u5BC6\u94A5\u8FC1\u79FB\u5230\u670D\u52A1\u7AEF\u51ED\u636E\u5B58\u50A8\uFF1F", confirmLabel: "\u8FC1\u79FB" })) return;
-      const bindings = legacy.map(({ kind, containerId, endpointId }) => ({ kind, containerId, endpointId, credentialId: uid("credential") }));
-      await echoesApi.migrateCredentials(legacy.map((endpoint, index) => ({ id: bindings[index].credentialId, name: endpoint.endpointName, secret: endpoint.apiKey })));
-      applyCredentialMigration(bindings);
+      await migrateLegacyCredentials();
       await done();
     }, { small: true, icon: "file-import" })) : null,
     card(
@@ -50593,112 +50899,124 @@ function jobsCard(ctx) {
   const ui = ctx.memo("system-jobs", () => ({ status: "", query: "" }));
   const host = h("div", "ec-stack");
   let jobs = [];
-  const draw = () => keepSearchFocus(host, () => {
+  let ticket = 0;
+  const toolbar = h(
+    "div",
+    "ec-toolbar",
+    h(
+      "div",
+      "ec-row",
+      searchBox(ui.query, (value) => {
+        ui.query = value;
+        draw();
+      }, "\u641C\u7D22\u4EFB\u52A1\u7C7B\u578B\u3001\u7AEF\u70B9\u6216\u9519\u8BEF", ctx.signal),
+      selectControl("\u4EFB\u52A1\u72B6\u6001", [
+        ["", "\u5168\u90E8\u72B6\u6001"],
+        ["running", "\u8FD0\u884C\u4E2D"],
+        ["queued", "\u6392\u961F\u4E2D"],
+        ["succeeded", "\u5DF2\u5B8C\u6210"],
+        ["failed", "\u5931\u8D25"],
+        ["ambiguous", "\u5F85\u786E\u8BA4"],
+        ["cancelled", "\u5DF2\u53D6\u6D88"]
+      ], ui.status, (value) => {
+        ui.status = value;
+        return load();
+      })
+    ),
+    h(
+      "div",
+      "ec-row ec-toolbar-end",
+      button("\u5237\u65B0", () => load(), { variant: "ghost", small: true, icon: "rotate" }),
+      button("\u5BFC\u51FA", () => download("echoes-tasks.json", JSON.stringify(jobs.map((job) => redactLog(job)), null, 2)), { variant: "ghost", small: true, icon: "download" })
+    )
+  );
+  const draw = () => {
     const matched = jobs.filter((job) => !ui.query || JSON.stringify(job).toLocaleLowerCase().includes(ui.query.toLocaleLowerCase()));
-    fill(
-      host,
-      h(
-        "div",
-        "ec-toolbar",
-        h(
-          "div",
-          "ec-row",
-          searchBox(ui.query, (value) => {
-            ui.query = value;
-            draw();
-          }, "\u641C\u7D22\u4EFB\u52A1\u7C7B\u578B\u3001\u7AEF\u70B9\u6216\u9519\u8BEF", ctx.signal),
-          selectControl("\u4EFB\u52A1\u72B6\u6001", [
-            ["", "\u5168\u90E8\u72B6\u6001"],
-            ["running", "\u8FD0\u884C\u4E2D"],
-            ["queued", "\u6392\u961F\u4E2D"],
-            ["succeeded", "\u5DF2\u5B8C\u6210"],
-            ["failed", "\u5931\u8D25"],
-            ["ambiguous", "\u5F85\u786E\u8BA4"],
-            ["cancelled", "\u5DF2\u53D6\u6D88"]
-          ], ui.status, (value) => {
-            ui.status = value;
-            return load();
-          })
-        ),
-        h(
-          "div",
-          "ec-row ec-toolbar-end",
-          button("\u5237\u65B0", () => load(), { variant: "ghost", small: true, icon: "rotate" }),
-          button("\u5BFC\u51FA", () => download("echoes-tasks.json", JSON.stringify(redactLog(jobs), null, 2)), { variant: "ghost", small: true, icon: "download" })
-        )
-      ),
-      matched.length ? h("div", "ec-stack", ...matched.map((job) => lazy2(h(
-        "span",
-        "ec-row",
-        stateBadge(job.status),
-        h("strong", "", job.type),
-        h("span", "ec-muted", formatTime(job.createdAt)),
-        job.resultSummary?.failed ? badge(`\u5185\u5BB9\u5931\u8D25 ${job.resultSummary.failed}`, "danger") : null
-      ), () => h("div", "ec-stack", jobDetail(job), job.status === "running" || job.status === "queued" ? h("div", "ec-row", button("\u53D6\u6D88\u4EFB\u52A1", async () => {
-        if (!(await echoesApi.cancelJob(job.id)).cancelled) throw new Error("\u540E\u53F0\u6CA1\u6709\u786E\u8BA4\u53D6\u6D88\uFF0C\u8BF7\u5237\u65B0\u540E\u68C0\u67E5\u3002");
-        await load();
-      }, { variant: "danger", small: true, icon: "stop" })) : null)))) : empty("\u6CA1\u6709\u5339\u914D\u7684\u4EFB\u52A1\u3002")
-    );
-  });
-  const load = async () => {
-    jobs = (await echoesApi.listJobs({ status: ui.status, limit: 200 })).jobs;
-    if (!ctx.signal.aborted) draw();
+    fill(host, matched.length ? h("div", "ec-stack", ...matched.map((job) => lazy2(h(
+      "span",
+      "ec-row",
+      stateBadge(job.status),
+      h("strong", "", job.type),
+      h("span", "ec-muted", formatTime(job.createdAt)),
+      job.resultSummary?.failed ? badge(`\u5185\u5BB9\u5931\u8D25 ${job.resultSummary.failed}`, "danger") : null
+    ), () => h("div", "ec-stack", jobDetail(job), job.status === "running" || job.status === "queued" ? h("div", "ec-row", button("\u53D6\u6D88\u4EFB\u52A1", async () => {
+      if (!(await echoesApi.cancelJob(job.id)).cancelled) throw new Error("\u540E\u53F0\u6CA1\u6709\u786E\u8BA4\u53D6\u6D88\uFF0C\u8BF7\u5237\u65B0\u540E\u68C0\u67E5\u3002");
+      await load();
+    }, { variant: "danger", small: true, icon: "stop" })) : null)))) : empty("\u6CA1\u6709\u5339\u914D\u7684\u4EFB\u52A1\u3002"));
   };
-  void load().catch((error62) => fill(host, empty(`\u8BFB\u53D6\u4EFB\u52A1\u65E5\u5FD7\u5931\u8D25\uFF1A${error62 instanceof Error ? error62.message : String(error62)}`)));
-  return card("\u670D\u52A1\u7AEF\u4EFB\u52A1", { description: "\u540E\u53F0\u6267\u884C\u7684\u6A21\u578B\u8BF7\u6C42\u4E0E\u7D22\u5F15\u4EFB\u52A1\uFF0C\u6700\u591A\u663E\u793A\u6700\u8FD1 200 \u6761\u3002" }, host);
+  const load = async () => {
+    const request = ++ticket;
+    try {
+      const result = await echoesApi.listJobs({ status: ui.status, limit: 200 });
+      if (ctx.signal.aborted || request !== ticket) return;
+      jobs = result.jobs;
+      draw();
+    } catch (error62) {
+      if (ctx.signal.aborted || request !== ticket) return;
+      jobs = [];
+      fill(host, empty(`\u8BFB\u53D6\u4EFB\u52A1\u65E5\u5FD7\u5931\u8D25\uFF1A${error62 instanceof Error ? error62.message : String(error62)}`));
+    }
+  };
+  void load();
+  return card("\u670D\u52A1\u7AEF\u4EFB\u52A1", { description: "\u540E\u53F0\u6267\u884C\u7684\u6A21\u578B\u8BF7\u6C42\u4E0E\u7D22\u5F15\u4EFB\u52A1\uFF0C\u6700\u591A\u663E\u793A\u6700\u8FD1 200 \u6761\u3002" }, toolbar, host);
 }
 function consoleCard(ctx) {
   const ui = ctx.memo("system-console", () => ({ query: "", level: "all", paused: false }));
   const host = h("div", "ec-stack");
   let snapshot = consoleRecords();
   let frame;
-  const draw = () => keepSearchFocus(host, () => {
+  const pause = button("\u6682\u505C\u66F4\u65B0", () => {
+    ui.paused = true;
+    draw();
+  }, { variant: "ghost", small: true, icon: "pause" });
+  const resume = button("\u7EE7\u7EED\u66F4\u65B0", () => {
+    ui.paused = false;
+    draw();
+  }, { variant: "ghost", small: true, icon: "play" });
+  const toolbar = h(
+    "div",
+    "ec-toolbar",
+    h(
+      "div",
+      "ec-row",
+      searchBox(ui.query, (value) => {
+        ui.query = value;
+        draw();
+      }, "\u641C\u7D22\u65E5\u5FD7\u5185\u5BB9", ctx.signal),
+      selectControl(
+        "\u65E5\u5FD7\u7EA7\u522B",
+        [["all", "\u5168\u90E8\u7EA7\u522B"], ["error", "Error"], ["warn", "Warning"], ["info", "Info"], ["log", "Log"], ["debug", "Debug"]],
+        ui.level,
+        (value) => {
+          ui.level = value;
+          draw();
+        }
+      )
+    ),
+    h(
+      "div",
+      "ec-row ec-toolbar-end",
+      pause,
+      resume,
+      button("\u6E05\u7A7A", () => {
+        clearConsoleRecords();
+        snapshot = [];
+        draw();
+      }, { variant: "ghost", small: true, icon: "trash" }),
+      button("\u5BFC\u51FA", () => download("echoes-console.json", JSON.stringify(snapshot, null, 2)), { variant: "ghost", small: true, icon: "download" })
+    )
+  );
+  const draw = () => {
+    pause.hidden = ui.paused;
+    resume.hidden = !ui.paused;
     if (!ui.paused) snapshot = consoleRecords();
     const items = snapshot.filter((record3) => (ui.level === "all" || ui.level === record3.level) && record3.text.toLocaleLowerCase().includes(ui.query.toLocaleLowerCase())).reverse();
-    fill(
-      host,
-      h(
-        "div",
-        "ec-toolbar",
-        h(
-          "div",
-          "ec-row",
-          searchBox(ui.query, (value) => {
-            ui.query = value;
-            draw();
-          }, "\u641C\u7D22\u65E5\u5FD7\u5185\u5BB9", ctx.signal),
-          selectControl(
-            "\u65E5\u5FD7\u7EA7\u522B",
-            [["all", "\u5168\u90E8\u7EA7\u522B"], ["error", "Error"], ["warn", "Warning"], ["info", "Info"], ["log", "Log"], ["debug", "Debug"]],
-            ui.level,
-            (value) => {
-              ui.level = value;
-              draw();
-            }
-          )
-        ),
-        h(
-          "div",
-          "ec-row ec-toolbar-end",
-          button(ui.paused ? "\u7EE7\u7EED\u66F4\u65B0" : "\u6682\u505C\u66F4\u65B0", () => {
-            ui.paused = !ui.paused;
-            draw();
-          }, { variant: "ghost", small: true, icon: ui.paused ? "play" : "pause" }),
-          button("\u6E05\u7A7A", () => {
-            clearConsoleRecords();
-            snapshot = [];
-            draw();
-          }, { variant: "ghost", small: true, icon: "trash" }),
-          button("\u5BFC\u51FA", () => download("echoes-console.json", JSON.stringify(snapshot, null, 2)), { variant: "ghost", small: true, icon: "download" })
-        )
-      ),
-      table([
-        { label: "\u65F6\u95F4", cell: (record3) => formatTime(record3.time, false) },
-        { label: "\u7EA7\u522B", cell: (record3) => badge(record3.level, record3.level === "error" ? "danger" : record3.level === "warn" ? "warning" : "neutral") },
-        { label: "\u5185\u5BB9", className: "is-grow", cell: (record3) => code(record3.text, "is-compact") }
-      ], items, { empty: "\u672C\u6B21\u9875\u9762\u52A0\u8F7D\u540E\u8FD8\u6CA1\u6709\u5339\u914D\u7684 Echoes \u65E5\u5FD7\u3002", className: "ec-console" })
-    );
-  });
+    fill(host, table([
+      { label: "\u65F6\u95F4", cell: (record3) => formatTime(record3.time, false) },
+      { label: "\u7EA7\u522B", cell: (record3) => badge(record3.level, record3.level === "error" ? "danger" : record3.level === "warn" ? "warning" : "neutral") },
+      { label: "\u5185\u5BB9", className: "is-grow", cell: (record3) => code(record3.text, "is-compact") }
+    ], items, { empty: "\u672C\u6B21\u9875\u9762\u52A0\u8F7D\u540E\u8FD8\u6CA1\u6709\u5339\u914D\u7684 Echoes \u65E5\u5FD7\u3002", className: "ec-console" }));
+  };
   const scheduleDraw = () => {
     if (ui.paused || ctx.signal.aborted || frame !== void 0) return;
     frame = requestAnimationFrame(() => {
@@ -50712,7 +51030,7 @@ function consoleCard(ctx) {
     if (frame !== void 0) cancelAnimationFrame(frame);
   }, { once: true });
   draw();
-  return card("\u6D4F\u89C8\u5668\u65E5\u5FD7", { description: "\u672C\u6B21\u9875\u9762\u52A0\u8F7D\u540E Echoes \u8F93\u51FA\u7684\u6D4F\u89C8\u5668\u65E5\u5FD7\uFF08\u5DF2\u8131\u654F\uFF0C\u6700\u591A 500 \u6761\uFF09\uFF0C\u4E0D\u5305\u542B\u670D\u52A1\u5668\u7EC8\u7AEF\u8F93\u51FA\u3002" }, host);
+  return card("\u6D4F\u89C8\u5668\u65E5\u5FD7", { description: "\u672C\u6B21\u9875\u9762\u52A0\u8F7D\u540E Echoes \u8F93\u51FA\u7684\u6D4F\u89C8\u5668\u65E5\u5FD7\uFF08\u5DF2\u8131\u654F\uFF0C\u6700\u591A 500 \u6761\uFF09\uFF0C\u4E0D\u5305\u542B\u670D\u52A1\u5668\u7EC8\u7AEF\u8F93\u51FA\u3002" }, toolbar, host);
 }
 function logsPage(ctx) {
   return stack2(jobsCard(ctx), consoleCard(ctx));
@@ -50743,7 +51061,7 @@ function createCollection(ctx) {
   const target = form([
     { key: "name", label: "\u540D\u79F0", required: true },
     { key: "description", label: "\u8BF4\u660E" },
-    { key: "group", label: "\u5411\u91CF\u7A7A\u95F4", type: "select", options: groups.map((group) => [group.id, `${group.name} \xB7 ${group.dimensions} \u7EF4`]) }
+    { key: "group", label: "\u5411\u91CF\u7A7A\u95F4", type: "select", value: groups[0].id, required: true, options: groups.map((group) => [group.id, `${group.name} \xB7 ${group.dimensions} \u7EF4`]) }
   ], { className: "is-single" });
   formModal("\u65B0\u5EFA\u68C0\u7D22\u96C6\u5408", target, async (values) => {
     const group = groups.find((item) => item.id === values.group);
@@ -50823,14 +51141,16 @@ function importDocuments(ctx, collection) {
         embeddingBatchSize: settings.summary.embeddingBatchSize
       };
       let result = await ctx.job(`\u5BFC\u5165\u6587\u6863 ${offset + 1}\u2013${Math.min(documents.length, offset + 100)}`, () => echoesApi.upsertRetrievalDocuments(input2));
-      while (result.decisionRequired && await continueAfter(result.decisionRequired.message)) {
+      while (result.decisionRequired?.nextEndpointId && await continueAfter(result.decisionRequired.message)) {
+        ctx.guard();
         const resumeAfterEndpointId = result.decisionRequired.failedEndpointId;
         result = await ctx.job("\u7EE7\u7EED\u5411\u91CF\u5316\u6587\u6863", () => echoesApi.upsertRetrievalDocuments({ ...input2, resumeAfterEndpointId }));
       }
       results.push(result);
       if (result.failed || result.ambiguous || result.decisionRequired) break;
     }
-    modal("\u6587\u6863\u5BFC\u5165\u7ED3\u679C", lazy2("\u5B8C\u6574\u7ED3\u679C", results));
+    const last = results.at(-1);
+    modal("\u6587\u6863\u5BFC\u5165\u7ED3\u679C", [last?.ambiguous || last?.decisionRequired ? callout("warning", last.decisionRequired?.message ?? "\u5411\u91CF\u5316\u7ED3\u679C\u5F85\u786E\u8BA4\uFF0C\u5DF2\u505C\u6B62\u5BFC\u5165\u3002") : null, lazy2("\u5B8C\u6574\u7ED3\u679C", results)]);
     await ctx.refresh();
     return true;
   };
@@ -51481,11 +51801,15 @@ async function rewriteSnapshotReferences(snapshot, targetSwipeId, replacements, 
   if (rewritten.parentSnapshotId) {
     rewritten.parentSnapshotId = String(replacement(rewritten.parentSnapshotId, replacements));
   }
-  rewritten.sourceHash = await sourceMessagesHash(mappedMessages(
+  const current = mappedMessages(
     rewritten.sourceMessageIds,
     targetById,
     { messageId: rewritten.targetMessageId, swipeId: targetSwipeId }
-  ));
+  );
+  const original = current.map((message, index) => ({ ...message, id: snapshot.sourceMessageIds[index] }));
+  if (await sourceMessagesHash(original) === snapshot.sourceHash) {
+    rewritten.sourceHash = await sourceMessagesHash(current);
+  }
   return rewritten;
 }
 function rewriteCompressionReferences(marker2, replacements) {
@@ -51880,10 +52204,12 @@ var EchoesBackupManager = class {
       const originalSettings = plan.restoreGlobalSettings ? structuredClone(getSettings()) : null;
       const sourceById = new Map(backup.messages.map((item) => [item.stableId, item]));
       const sourceByTarget = new Map(plan.mappedMessages.map((item) => [item.targetIndex, sourceById.get(item.sourceStableId)]));
+      const restoredCompressionFloors = /* @__PURE__ */ new Set();
       const buildPatches = (targetMessages) => targetMessages.flatMap((descriptor) => {
         const target = descriptor.message;
         const sourceCompression = sourceByTarget.get(descriptor.index)?.compression;
         const nextCompression = sourceCompression && validSummaryBatches.has(String(replacement(sourceCompression.batchId, replacements))) ? rewriteCompressionReferences(sourceCompression, replacements) : void 0;
+        if (nextCompression) restoredCompressionFloors.add(descriptor.index);
         const before = chatVariables(descriptor);
         const variables = structuredClone(before);
         for (const value of variables) {
@@ -51981,7 +52307,7 @@ var EchoesBackupManager = class {
           mode: plan.mode,
           worldbookEntries: incoming.length,
           statusSnapshots: plan.mode === "equivalent_chat" ? restoredSnapshotCount : 0,
-          compressionMarkers: plan.mode === "equivalent_chat" ? plan.compressionMarkersToReplace : 0,
+          compressionMarkers: plan.mode === "equivalent_chat" ? restoredCompressionFloors.size : 0,
           retrievalRebuildRequired: incoming.some((entry) => entry.extra?.echoes?.kind === "summary_slice"),
           globalSettingsRestored: plan.restoreGlobalSettings
         }
@@ -52099,10 +52425,10 @@ async function backupPage(ctx) {
 init_business_regex();
 init_settings();
 function regexPage(ctx) {
-  const configured = getSettings().businessRegex;
-  const rules = BUSINESS_REGEX_RULES.map((rule) => {
+  const renderRule = (rule) => {
+    const configured = getSettings().businessRegex;
     const current = configured[rule.id] ?? { pattern: rule.pattern, flags: rule.flags, enabled: true };
-    return card(rule.name, { description: `${rule.group} \xB7 ${rule.usage}`, actions: [
+    const node2 = card(rule.name, { description: `${rule.group} \xB7 ${rule.usage}`, actions: [
       badge(configured[rule.id] ? current.enabled ? "\u81EA\u5B9A\u4E49" : "\u5DF2\u505C\u7528" : "\u9ED8\u8BA4"),
       button("\u7F16\u8F91\u4E0E\u8BD5\u8FD0\u884C", () => {
         const latest = getSettings().businessRegex[rule.id] ?? { pattern: rule.pattern, flags: rule.flags, enabled: true };
@@ -52136,7 +52462,7 @@ function regexPage(ctx) {
           const settings = getSettings();
           settings.businessRegex[rule.id] = value;
           saveSettings(settings);
-          await ctx.refresh();
+          node2.replaceWith(renderRule(rule));
         });
       }, { small: true }),
       ...configured[rule.id] ? [button("\u6062\u590D\u9ED8\u8BA4", async () => {
@@ -52144,10 +52470,12 @@ function regexPage(ctx) {
         const settings = getSettings();
         delete settings.businessRegex[rule.id];
         saveSettings(settings);
-        await ctx.refresh();
+        node2.replaceWith(renderRule(rule));
       }, { small: true, variant: "ghost" })] : []
     ] }, code(`/${current.pattern}/${current.flags}`));
-  });
+    return node2;
+  };
+  const rules = BUSINESS_REGEX_RULES.map(renderRule);
   const statusHost = h("div");
   return stack2(
     callout("info", "\u4E1A\u52A1\u5339\u914D\u89C4\u5219\u5728\u8FD9\u91CC\u7EDF\u4E00\u7BA1\u7406\uFF0C\u4FDD\u5B58\u540E\u7528\u4E8E\u540E\u7EED\u4EFB\u52A1\u3002\u6545\u4E8B\u65F6\u95F4\u652F\u6301\u4EFB\u610F\u5386\u6CD5\u4E0E\u539F\u6587\u63CF\u8FF0\uFF0C\u65E0\u9700\u8BBE\u7F6E\u65F6\u95F4\u6B63\u5219\u3002"),
@@ -52344,12 +52672,13 @@ async function resetCurrentChat(preview2, summary, progress = () => {
   try {
     summary.prepareChatReset(preview2.chatId);
     const extractionJob = extractionCoordinator.prepareChatReset(preview2.chatId);
-    statusCoordinator.prepareChatReset(preview2.chatId);
+    const statusJob = statusCoordinator.prepareChatReset(preview2.chatId);
     taskHealth.resetChat(preview2.chatId);
     invalidateRecall();
     await step("\u505C\u6B62\u5DF2\u77E5\u540E\u53F0\u4EFB\u52A1", async () => {
       const jobs = savedJobIds(await chatLocalRecords(preview2.chatId));
       if (extractionJob) jobs.push(extractionJob);
+      if (statusJob) jobs.push(statusJob);
       if (discussionCoordinator.running?.chatId === preview2.chatId) await discussionCoordinator.stop();
       for (const id of new Set(jobs)) {
         const job = await echoesApi.getJob(id);
@@ -52424,10 +52753,7 @@ async function resetCurrentChat(preview2, summary, progress = () => {
     await step("\u6E05\u7406\u672C\u5730\u8349\u7A3F\u3001\u64A4\u9500\u548C\u91CD\u8BD5\u8BB0\u5F55", async () => {
       const records2 = await chatLocalRecords(preview2.chatId, true);
       taskHealth.resetChat(preview2.chatId);
-      try {
-        discussionCoordinator.clear(preview2.chatId);
-      } catch {
-      }
+      await discussionCoordinator.clearAfterStop(preview2.chatId);
       if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
         window.dispatchEvent(new CustomEvent("echoes-status-configuration-changed"));
       }
@@ -53294,13 +53620,16 @@ function initialize() {
     console.error(`[Echoes] ${label}\u4E34\u65F6\u6CE8\u5165\u6E05\u7406\u5931\u8D25`, error62);
     toastr.error(error62 instanceof Error ? error62.message : String(error62), `Echoes ${label}\u6E05\u7406\u5931\u8D25`);
   };
+  const clearChatRecall = () => {
+    void recallCoordinator.clear().catch(reportClearFailure("\u53EC\u56DE"));
+  };
   const clearRecall = () => {
-    if (!isPreparingDiscussionContext()) void recallCoordinator.clear().catch(reportClearFailure("\u53EC\u56DE"));
+    if (!isPreparingDiscussionContext()) clearChatRecall();
   };
   events?.on("generation_ended", clearRecall);
   events?.on("generation_stopped", clearRecall);
-  events?.on("chat_changed", clearRecall);
-  events?.on("chat_id_changed", clearRecall);
+  events?.on("chat_changed", clearChatRecall);
+  events?.on("chat_id_changed", clearChatRecall);
   const clearStatus = () => {
     if (!isPreparingDiscussionContext()) void statusCoordinator.clearInjection().catch(reportClearFailure("\u72B6\u6001"));
   };
