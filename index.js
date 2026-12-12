@@ -24514,7 +24514,7 @@ var init_client = __esm({
 
 // src/shared/build-info.ts
 init_domain();
-var ECHOES_BUILD_INFO = { appVersion: "4.3.7", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
+var ECHOES_BUILD_INFO = { appVersion: "4.3.8", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
 
 // src/extension/summary/summary-coordinator.ts
 init_summary_prompts();
@@ -24549,30 +24549,85 @@ function indexedChatMessages() {
 function checkpointMessageFingerprint(message) {
   return sha256HexSync(JSON.stringify([message.role, message.content]));
 }
-function resolveCheckpointIndex(messages2, checkpointId, checkpointHash) {
-  if (!checkpointId) return -1;
+function resolvedMessageFloor(message, fallbackIndex) {
+  if (typeof SillyTavern !== "undefined") {
+    const chat = SillyTavern.getContext?.()?.chat;
+    if (Array.isArray(chat)) {
+      const matched = indexedChatMessages().find((entry) => entry.message.id === message.id && entry.message.role === message.role && entry.message.content === message.content);
+      if (matched) return matched.floor;
+    }
+  }
+  return /^\d+$/.test(message.id) ? Number(message.id) : fallbackIndex;
+}
+function matchesCheckpointSwipe(checkpointId, message, checkpointHash) {
+  if (typeof SillyTavern === "undefined") return false;
+  const chat = SillyTavern.getContext?.()?.chat;
+  if (!Array.isArray(chat)) return false;
+  const floor = Number(checkpointId);
+  if (!Number.isInteger(floor) || floor < 0 || floor >= chat.length) return false;
+  const raw2 = chat[floor];
+  if (!raw2) return false;
+  const rawRole = raw2.is_user === true || raw2.role === "user" ? "user" : "assistant";
+  if (rawRole !== message.role) return false;
+  if (String(raw2.mes ?? raw2.message ?? "").trim() !== message.content) return false;
+  if (!Array.isArray(raw2.swipes) || raw2.swipes.length === 0) return false;
+  return raw2.swipes.some((swipe) => {
+    const content = String(swipe ?? "").trim();
+    return Boolean(content) && checkpointMessageFingerprint({ role: message.role, content }) === checkpointHash;
+  });
+}
+function inspectCheckpoint(messages2, checkpointId, checkpointHash) {
+  if (!checkpointId) return { status: "unset", index: -1, floor: -1 };
   const exact = messages2.findIndex((message) => message.id === checkpointId);
   const floorDerived = /^\d+$/.test(checkpointId);
   if (floorDerived && checkpointHash) {
-    if (exact >= 0 && checkpointMessageFingerprint(messages2[exact]) === checkpointHash) return exact;
+    if (exact >= 0) {
+      const exactMessage = messages2[exact];
+      const floor = resolvedMessageFloor(exactMessage, exact);
+      if (checkpointMessageFingerprint(exactMessage) === checkpointHash || matchesCheckpointSwipe(checkpointId, exactMessage, checkpointHash)) {
+        return { status: "ok", index: exact, floor };
+      }
+    }
     const matches = messages2.flatMap((message, index) => checkpointMessageFingerprint(message) === checkpointHash ? [index] : []);
-    return matches.length === 1 ? matches[0] : null;
+    if (matches.length === 1) {
+      const matchedIndex = matches[0];
+      return {
+        status: "ok",
+        index: matchedIndex,
+        floor: resolvedMessageFloor(messages2[matchedIndex], matchedIndex)
+      };
+    }
+    if (exact >= 0) {
+      return {
+        status: "drifted",
+        index: null,
+        floor: resolvedMessageFloor(messages2[exact], exact)
+      };
+    }
+    return { status: "missing", index: null, floor: null };
   }
-  if (exact >= 0) return exact;
+  if (exact >= 0) {
+    return { status: "ok", index: exact, floor: resolvedMessageFloor(messages2[exact], exact) };
+  }
   if (floorDerived) {
     const floor = Number(checkpointId);
-    if (messages2.length === 0) return -1;
+    if (messages2.length === 0) return { status: "ok", index: -1, floor: -1 };
     let hasNumericId = false;
     for (let index = messages2.length - 1; index >= 0; index -= 1) {
       const id = messages2[index].id;
       if (/^\d+$/.test(id)) {
         hasNumericId = true;
-        if (Number(id) < floor) return index;
+        if (Number(id) < floor) {
+          return { status: "ok", index, floor: resolvedMessageFloor(messages2[index], index) };
+        }
       }
     }
-    return hasNumericId ? -1 : null;
+    return hasNumericId ? { status: "ok", index: -1, floor: -1 } : { status: "missing", index: null, floor: null };
   }
-  return null;
+  return { status: "missing", index: null, floor: null };
+}
+function resolveCheckpointIndex(messages2, checkpointId, checkpointHash) {
+  return inspectCheckpoint(messages2, checkpointId, checkpointHash).index;
 }
 function checkpointFloor(messageId) {
   return indexedChatMessages().find((entry) => entry.message.id === messageId)?.floor ?? -1;
@@ -35674,6 +35729,7 @@ var SummaryCoordinator = class {
       signal.throwIfAborted();
       if (checkpointMessageAtFloor(floor) !== messageId) throw new Error("\u4FEE\u6539\u671F\u95F4\u6D88\u606F\u697C\u5C42\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5\u3002");
       const updated = await this.store.relocateCheckpoint(state.worldbookName, chatId, messageId);
+      await taskHealth.succeed("summary", chatId);
       await this.compression.reconcile(updated);
       this.emitProgress(updated);
       return updated;
@@ -38507,12 +38563,16 @@ var WorldbookMemoryStore = class {
 
 // src/extension/memory/extraction-request.ts
 var ExtractionCheckpointMissingError = class extends Error {
-  constructor(checkpoint) {
-    super(`\u7ED3\u6784\u5316\u8BB0\u5FC6\u68C0\u67E5\u70B9\u6D88\u606F ${checkpoint} \u5DF2\u4E0D\u5B58\u5728\uFF0C\u81EA\u52A8\u63D0\u53D6\u5DF2\u6682\u505C\u3002`);
+  constructor(checkpoint, reason = "missing") {
+    super(
+      reason === "drifted" ? `\u7ED3\u6784\u5316\u8BB0\u5FC6\u68C0\u67E5\u70B9\u6D88\u606F ${checkpoint} \u7684\u5185\u5BB9\u5DF2\u53D8\u52A8\u6216\u53D1\u751F\u5220\u697C\u504F\u79FB\uFF0C\u81EA\u52A8\u63D0\u53D6\u5DF2\u6682\u505C\u4EE5\u9632\u6F0F\u63D0\u3002\u8BF7\u5728\u201C\u7ED3\u6784\u5316\u8BB0\u5FC6 \u2192 \u63D0\u53D6\u4E0E\u6E05\u6D17 \u2192 \u68C0\u67E5\u70B9\u201D\u786E\u8BA4\u8BE5\u697C\u5C42\u6216\u91CD\u65B0\u6307\u5B9A\u68C0\u67E5\u70B9\u3002` : `\u7ED3\u6784\u5316\u8BB0\u5FC6\u68C0\u67E5\u70B9\u6D88\u606F ${checkpoint} \u5DF2\u4E0D\u5B58\u5728\uFF0C\u81EA\u52A8\u63D0\u53D6\u5DF2\u6682\u505C\u3002\u8BF7\u5728\u201C\u7ED3\u6784\u5316\u8BB0\u5FC6 \u2192 \u63D0\u53D6\u4E0E\u6E05\u6D17 \u2192 \u68C0\u67E5\u70B9\u201D\u91CD\u65B0\u6307\u5B9A\u697C\u5C42\u6216\u79FB\u5230\u6700\u65B0\u6D88\u606F\u3002`
+    );
     this.checkpoint = checkpoint;
+    this.reason = reason;
     this.name = "ExtractionCheckpointMissingError";
   }
   checkpoint;
+  reason;
   code = "EXTRACTION_CHECKPOINT_MISSING";
 };
 var ExtractionBatchUnavailableError = class extends Error {
@@ -38556,9 +38616,11 @@ async function prepareCleaningExtraction(state, settings, options, expectedSourc
 function checkpointStart(state, messages2) {
   const checkpoint = state.catalog.lastProcessedMessageId;
   if (!checkpoint) return 0;
-  const index = resolveCheckpointIndex(messages2, checkpoint, state.catalog.lastProcessedMessageHash);
-  if (index === null) throw new ExtractionCheckpointMissingError(checkpoint);
-  return index + 1;
+  const inspected = inspectCheckpoint(messages2, checkpoint, state.catalog.lastProcessedMessageHash);
+  if (inspected.index === null) {
+    throw new ExtractionCheckpointMissingError(checkpoint, inspected.status === "drifted" ? "drifted" : "missing");
+  }
+  return inspected.index + 1;
 }
 function extractionPendingMessageCount(state, messages2 = currentExtractionMessages()) {
   return Math.max(0, messages2.length - checkpointStart(state, messages2));
@@ -39260,6 +39322,7 @@ var ExtractionCoordinator = class {
     const stopping = !enabled && chatId && this.activeModes.get(chatId) === "auto" ? this.stopCurrent() : void 0;
     await this.store.setAutomationEnabled(enabled);
     await stopping;
+    if (chatId) await taskHealth.succeed("extraction", chatId);
     if (enabled && chatId && SillyTavern.getContext().chatId === chatId) {
       this.pauses.delete(chatId);
       void this.runAutomatic();
@@ -39283,6 +39346,7 @@ var ExtractionCoordinator = class {
       this.traces.delete(chatId);
       this.cleaningRetries.delete(chatId);
       this.rememberedModes.delete(chatId);
+      await taskHealth.succeed("extraction", chatId);
     } finally {
       this.checkpointUpdates.delete(chatId);
       this.emit(true);
@@ -39346,6 +39410,9 @@ var ExtractionCoordinator = class {
         firstBatch = false;
       } catch (error62) {
         if (error62 instanceof ExtractionBatchUnavailableError) {
+          if (mode !== "cleaning" && !this.reviews.has(lockedChatId) && !this.pauses.has(lockedChatId)) {
+            await taskHealth.succeed("extraction", lockedChatId);
+          }
           if (error62.mode === "manual" && userInitiated) throw error62;
           return;
         }
@@ -44298,8 +44365,22 @@ var FAILOVER_OPTIONS = [
 function lastFloor() {
   return Math.max(0, SillyTavern.getContext().chat.length - 1);
 }
-function floorText(messageId) {
+function floorText(messageId, checkpointHash) {
   if (!messageId) return "\u5C1A\u672A\u5904\u7406";
+  if (checkpointHash) {
+    const inspected = inspectCheckpoint(
+      indexedChatMessages().map((entry) => entry.message),
+      messageId,
+      checkpointHash
+    );
+    if (inspected.status === "ok" && inspected.floor !== null && inspected.floor >= 0) {
+      return `\u7B2C ${inspected.floor} \u697C`;
+    }
+    if (inspected.status === "drifted" && inspected.floor !== null && inspected.floor >= 0) {
+      return `\u7B2C ${inspected.floor} \u697C\uFF08\u5185\u5BB9\u5DF2\u53D8\u52A8\uFF0C\u9700\u786E\u8BA4\uFF09`;
+    }
+    return "\u539F\u6D88\u606F\u5DF2\u4E0D\u5B58\u5728";
+  }
   const floor = checkpointFloor(messageId);
   return floor < 0 ? "\u539F\u6D88\u606F\u5DF2\u4E0D\u5B58\u5728" : `\u7B2C ${floor} \u697C`;
 }
@@ -44634,7 +44715,7 @@ function structuredMemoryCard(ctx, memory) {
     stats([
       ["\u8868", String(memory.catalog.types.length)],
       ["\u6761\u76EE", String(memory.rows)],
-      ["\u68C0\u67E5\u70B9", floorText(memory.catalog.lastProcessedMessageId)]
+      ["\u68C0\u67E5\u70B9", floorText(memory.catalog.lastProcessedMessageId, memory.catalog.lastProcessedMessageHash)]
     ]),
     switchControl("\u81EA\u52A8\u63D0\u53D6", memory.catalog.automation.enabled, async (value) => {
       ctx.guard();
@@ -45728,23 +45809,68 @@ function requestModal(title, messages2) {
 async function extractionPage(ctx) {
   const state = await memoryStore.load();
   const review = extractionCoordinator.review();
+  const openCheckpointModal = () => {
+    const inspected = inspectCheckpoint(
+      currentExtractionMessages(),
+      state.catalog.lastProcessedMessageId,
+      state.catalog.lastProcessedMessageHash
+    );
+    const initialFloor = inspected.floor !== null && inspected.floor >= 0 ? inspected.floor : checkpointFloor(state.catalog.lastProcessedMessageId);
+    const target = form([{
+      key: "floor",
+      label: "\u5DF2\u5904\u7406\u81F3\u697C\u5C42",
+      type: "number",
+      min: -1,
+      max: lastFloor(),
+      required: true,
+      value: initialFloor,
+      hint: "-1 \u8868\u793A\u5C1A\u672A\u5904\u7406"
+    }], { className: "is-single" });
+    formModal("\u4FEE\u6539\u7ED3\u6784\u5316\u68C0\u67E5\u70B9", target, async (values) => {
+      ctx.guard();
+      await extractionCoordinator.relocateCheckpointToFloor(values.floor);
+      await ctx.refresh();
+    }, { size: "small", saveLabel: "\u4FEE\u6539" });
+  };
+  const moveCheckpointToLatest = async () => {
+    if (!await confirmAction({ title: "\u628A\u68C0\u67E5\u70B9\u79FB\u5230\u6700\u65B0\u6D88\u606F\uFF1F", message: "\u5C1A\u672A\u5904\u7406\u7684\u6D88\u606F\u4F1A\u88AB\u8DF3\u8FC7\u3002\u5DF2\u6709\u6761\u76EE\u4FDD\u7559\u3002", confirmLabel: "\u79FB\u52A8" })) return;
+    ctx.guard();
+    await extractionCoordinator.relocateCheckpoint(currentExtractionMessages().at(-1)?.id ?? null);
+    await ctx.refresh();
+  };
   const statusHost = h("div");
   const drawStatus = () => {
     const trace = extractionCoordinator.trace();
     const running2 = extractionCoordinator.isRunning();
+    const checkpointStatus = inspectCheckpoint(
+      currentExtractionMessages(),
+      state.catalog.lastProcessedMessageId,
+      state.catalog.lastProcessedMessageHash
+    );
     const [label, tone] = trace ? TRACE[trace.state] ?? [trace.state, "neutral"] : ["\u5C1A\u672A\u8FD0\u884C", "neutral"];
     statusHost.replaceChildren(h(
       "div",
       "ec-stack",
       kv([
         ["\u72B6\u6001", running2 ? badge("\u6B63\u5728\u63D0\u53D6", "accent") : h("span", "", extractionCoordinator.pauseReason() ?? (review ? "\u7B49\u5F85\u5BA1\u6838" : "\u7B49\u5F85\u5904\u7406"))],
-        ["\u68C0\u67E5\u70B9", floorText(state.catalog.lastProcessedMessageId)],
+        ["\u68C0\u67E5\u70B9", floorText(state.catalog.lastProcessedMessageId, state.catalog.lastProcessedMessageHash)],
         ["\u6700\u8FD1\u4E00\u6B21", trace ? h("span", "ec-row", badge(label, tone), h(
           "span",
           "ec-muted",
           `${formatTime(trace.completedAt ?? trace.startedAt)} \xB7 \u5199\u5165 ${trace.applied} \xB7 \u8DF3\u8FC7 ${trace.rejected}`
         )) : "\u2014"]
       ]),
+      checkpointStatus.status === "drifted" || checkpointStatus.status === "missing" ? callout(
+        "warning",
+        checkpointStatus.status === "drifted" && checkpointStatus.floor !== null ? `\u68C0\u67E5\u70B9\u7B2C ${checkpointStatus.floor} \u697C\u7684\u6D88\u606F\u5185\u5BB9\u5DF2\u53D8\u52A8\u6216\u53D1\u751F\u5220\u697C\u504F\u79FB\uFF0C\u81EA\u52A8\u63D0\u53D6\u5DF2\u6682\u505C\u4EE5\u9632\u6F0F\u63D0\u3002\u8BF7\u786E\u8BA4\u8BE5\u697C\u5C42\u3001\u91CD\u65B0\u6307\u5B9A\u68C0\u67E5\u70B9\u6216\u79FB\u5230\u6700\u65B0\u6D88\u606F\u3002` : "\u68C0\u67E5\u70B9\u6D88\u606F\u5DF2\u4E0D\u5B58\u5728\uFF0C\u81EA\u52A8\u63D0\u53D6\u5DF2\u6682\u505C\u3002\u8BF7\u91CD\u65B0\u6307\u5B9A\u68C0\u67E5\u70B9\u6216\u79FB\u5230\u6700\u65B0\u6D88\u606F\u3002",
+        checkpointStatus.status === "drifted" && checkpointStatus.floor !== null ? button(`\u786E\u8BA4\u7B2C ${checkpointStatus.floor} \u697C\u4E3A\u68C0\u67E5\u70B9`, async () => {
+          ctx.guard();
+          await extractionCoordinator.relocateCheckpointToFloor(checkpointStatus.floor);
+          await ctx.refresh();
+        }, { variant: "primary", small: true, icon: "check", disabled: running2 }) : null,
+        button("\u4FEE\u6539\u68C0\u67E5\u70B9", openCheckpointModal, { small: true, icon: "pen", disabled: running2 }),
+        button("\u79FB\u5230\u6700\u65B0\u6D88\u606F", moveCheckpointToLatest, { small: true, icon: "forward", disabled: running2 })
+      ) : null,
       trace?.message ? muted(trace.message) : null,
       h(
         "div",
@@ -45831,29 +45957,8 @@ async function extractionPage(ctx) {
       h(
         "div",
         "ec-row",
-        button("\u4FEE\u6539\u68C0\u67E5\u70B9", () => {
-          const target = form([{
-            key: "floor",
-            label: "\u5DF2\u5904\u7406\u81F3\u697C\u5C42",
-            type: "number",
-            min: -1,
-            max: lastFloor(),
-            required: true,
-            value: checkpointFloor(state.catalog.lastProcessedMessageId),
-            hint: "-1 \u8868\u793A\u5C1A\u672A\u5904\u7406"
-          }], { className: "is-single" });
-          formModal("\u4FEE\u6539\u7ED3\u6784\u5316\u68C0\u67E5\u70B9", target, async (values) => {
-            ctx.guard();
-            await extractionCoordinator.relocateCheckpointToFloor(values.floor);
-            await ctx.refresh();
-          }, { size: "small", saveLabel: "\u4FEE\u6539" });
-        }, { icon: "pen" }),
-        button("\u79FB\u5230\u6700\u65B0\u6D88\u606F", async () => {
-          if (!await confirmAction({ title: "\u628A\u68C0\u67E5\u70B9\u79FB\u5230\u6700\u65B0\u6D88\u606F\uFF1F", message: "\u5C1A\u672A\u5904\u7406\u7684\u6D88\u606F\u4F1A\u88AB\u8DF3\u8FC7\u3002\u5DF2\u6709\u6761\u76EE\u4FDD\u7559\u3002", confirmLabel: "\u79FB\u52A8" })) return;
-          ctx.guard();
-          await extractionCoordinator.relocateCheckpoint(currentExtractionMessages().at(-1)?.id ?? null);
-          await ctx.refresh();
-        }, { icon: "forward" }),
+        button("\u4FEE\u6539\u68C0\u67E5\u70B9", openCheckpointModal, { icon: "pen" }),
+        button("\u79FB\u5230\u6700\u65B0\u6D88\u606F", moveCheckpointToLatest, { icon: "forward" }),
         button("\u4ECE\u5934\u5F00\u59CB", async () => {
           if (!await confirmAction({ title: "\u6E05\u9664\u68C0\u67E5\u70B9\uFF1F", message: "\u4E0B\u6B21\u4ECE\u7B2C\u4E00\u6761\u6D88\u606F\u91CD\u65B0\u63D0\u53D6\u3002\u5DF2\u6709\u6761\u76EE\u4E0D\u4F1A\u5220\u9664\u3002", confirmLabel: "\u6E05\u9664" })) return;
           ctx.guard();
