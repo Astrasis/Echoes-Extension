@@ -24528,7 +24528,7 @@ var init_client = __esm({
 
 // src/shared/build-info.ts
 init_domain();
-var ECHOES_BUILD_INFO = { appVersion: "4.3.9", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
+var ECHOES_BUILD_INFO = { appVersion: "4.3.10", apiProtocolVersion: API_PROTOCOL_VERSION, service: "echoes-memory" };
 
 // src/extension/summary/summary-coordinator.ts
 init_summary_prompts();
@@ -35047,6 +35047,7 @@ var JobRecoveryError = class extends Error {
 var keyFor = (kind, chatId) => `task-active-job:${kind}:${chatId}`;
 var types = { extraction: "structured-memory-extraction", status: "status-update", summary: "summary-generation" };
 var reservations = /* @__PURE__ */ new WeakMap();
+var legacyManualFingerprints = /* @__PURE__ */ new WeakMap();
 function stable(value) {
   if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
   if (value && typeof value === "object") {
@@ -35072,12 +35073,19 @@ function withoutTransportConfig(request) {
 async function createJobIdentity(kind, chatId, worldbookName, request, writeContext) {
   const scope2 = { version: 2, kind, chatId, worldbookName };
   const businessRequest = withoutTransportConfig(request);
-  const fingerprint = await sha256Hex(stable(JSON.parse(JSON.stringify({ ...scope2, request: businessRequest, writeContext }))));
-  return Object.freeze({ ...scope2, fingerprint });
+  const hash2 = (body) => sha256Hex(stable(JSON.parse(JSON.stringify({ ...scope2, request: body, writeContext }))));
+  const batch = businessRequest.batch;
+  if (kind === "extraction" && (batch?.mode === "manual" || batch?.mode === "auto")) {
+    const fingerprint = await hash2({ ...businessRequest, batch: { ...batch, mode: "auto" } });
+    const identity = Object.freeze({ ...scope2, fingerprint });
+    legacyManualFingerprints.set(identity, await hash2({ ...businessRequest, batch: { ...batch, mode: "manual" } }));
+    return identity;
+  }
+  return Object.freeze({ ...scope2, fingerprint: await hash2(businessRequest) });
 }
 function same(record3, identity) {
   const old = record3.identity;
-  return record3.version === 2 && old?.version === 2 && old.kind === identity.kind && old.chatId === identity.chatId && old.worldbookName === identity.worldbookName && old.fingerprint === identity.fingerprint;
+  return record3.version === 2 && old?.version === 2 && old.kind === identity.kind && old.chatId === identity.chatId && old.worldbookName === identity.worldbookName && (old.fingerprint === identity.fingerprint || typeof old.fingerprint === "string" && old.fingerprint === legacyManualFingerprints.get(identity));
 }
 function unchanged(current, expected) {
   return Boolean(current && current.jobId === expected.jobId && current.createdAt === expected.createdAt && current.key === expected.key && current.identity?.fingerprint === expected.identity?.fingerprint && current.replacement?.token === expected.replacement?.token);
@@ -35085,7 +35093,8 @@ function unchanged(current, expected) {
 async function read(kind, chatId) {
   try {
     const record3 = await readLocalRecord(keyFor(kind, chatId));
-    if (record3 !== void 0 && (!record3 || typeof record3.jobId !== "string" || !record3.jobId)) {
+    const submitting = kind === "extraction" && record3?.jobId === null && record3.replacement?.token;
+    if (record3 !== void 0 && !submitting && (!record3 || typeof record3.jobId !== "string" || !record3.jobId)) {
       console.warn(`[Echoes] Ignoring malformed active job record for ${kind}:${chatId}.`);
       return void 0;
     }
@@ -35108,6 +35117,30 @@ function isJobRecoveryChatCurrent(chatId) {
 async function hasActiveJob(kind, chatId) {
   return Boolean(await read(kind, chatId));
 }
+async function reserveExtractionSubmission(identity) {
+  if (reservations.has(identity)) return;
+  const token = randomUuid();
+  const record3 = {
+    version: 2,
+    identity,
+    jobId: null,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+    replacement: { fingerprint: identity.fingerprint, token }
+  };
+  try {
+    await updateLocalRecord(keyFor("extraction", identity.chatId), (current) => {
+      if (current && (current.jobId || current.replacement?.token)) {
+        throw new JobRecoveryError("\u5DF2\u5B58\u5728\u53E6\u4E00\u6761\u7ED3\u6784\u5316\u63D0\u53D6\u8BB0\u5F55\uFF0C\u672A\u91CD\u590D\u63D0\u4EA4\u3002", "manual", "reserved");
+      }
+      return record3;
+    });
+    reservations.set(identity, token);
+    return () => clearDeadRecord("extraction", identity.chatId, record3);
+  } catch (error62) {
+    if (error62 instanceof JobRecoveryError) throw error62;
+    console.warn("[Echoes] Could not persist extraction submission; continuing in memory.", error62);
+  }
+}
 function assertJobIdentity(job, kind, jobId = job.id) {
   if (job.id !== jobId || job.type !== types[kind]) {
     throw new JobRecoveryError("\u540E\u7AEF\u8FD4\u56DE\u7684\u4EFB\u52A1 ID \u6216\u7C7B\u578B\u4E0E\u6062\u590D\u8BB0\u5F55\u4E0D\u4E00\u81F4\uFF0C\u672A\u4F7F\u7528\u8BE5\u7ED3\u679C\u3002", "manual", "identity");
@@ -35126,6 +35159,13 @@ async function reusableJob(kind, chatId, identity, options = {}) {
   const record3 = await read(kind, chatId);
   guard();
   if (!record3) return null;
+  if (record3.jobId === null) {
+    if (options.automatic) {
+      throw new JobRecoveryError("\u4E0A\u6B21\u7ED3\u6784\u5316\u63D0\u53D6\u672A\u53D6\u5F97\u4EFB\u52A1\u7F16\u53F7\uFF0C\u53EF\u80FD\u5DF2\u8BA1\u8D39\u3002\u8BF7\u68C0\u67E5\u540E\u53F0\u4EFB\u52A1\u540E\u660E\u786E\u91CD\u8BD5\u3002", "manual", "reserved");
+    }
+    await clearDeadRecord(kind, chatId, record3);
+    return null;
+  }
   if (record3.replacement && !options.replace && options.automatic) {
     throw new JobRecoveryError("\u4E0A\u6B21\u91CD\u53D1\u5DF2\u83B7\u51C6\uFF0C\u4F46\u63D0\u4EA4\u7ED3\u679C\u5C1A\u4E0D\u786E\u5B9A\uFF1B\u8BF7\u68C0\u67E5\u540E\u53F0\u4EFB\u52A1\u540E\u660E\u786E\u91CD\u8BD5\u3002", "manual", "reserved");
   }
@@ -35413,9 +35453,9 @@ var TaskHealthMonitor = class {
     }
   }
   /** Records a failure; safe and first ambiguous failures are retried later. */
-  async fail(kind, chatId, error62) {
+  async fail(kind, chatId, error62, overview) {
     const message = error62 instanceof Error ? error62.message : String(error62);
-    await this.put(kind, chatId, message, classifyTaskFailure(error62));
+    await this.put(kind, chatId, message, classifyTaskFailure(error62), false, overview);
   }
   /** Records a pause that needs the user, such as a review or an unanswered decision. */
   async pause(kind, chatId, message) {
@@ -35558,7 +35598,7 @@ var TaskHealthMonitor = class {
     if (timer !== void 0) clearTimeout(timer);
     this.timers.delete(key2);
   }
-  async put(kind, chatId, message, category, lag = false) {
+  async put(kind, chatId, message, category, lag = false, overview) {
     if (!chatId || isChatReset(chatId)) return;
     await this.ensureLoaded(chatId);
     if (isChatReset(chatId)) return;
@@ -35571,6 +35611,7 @@ var TaskHealthMonitor = class {
       message: message.slice(0, 2e3),
       category,
       lag: lag || void 0,
+      ...overview ? { overview } : {},
       since: previous?.since ?? (/* @__PURE__ */ new Date()).toISOString(),
       floor: previous?.floor ?? length,
       lastReminderFloor: previous?.lastReminderFloor ?? length,
@@ -35613,6 +35654,15 @@ function abortable(promise2, signal) {
     if (signal.aborted) abort();
   });
 }
+var OverviewFailure = class extends TaskFailureError {
+  constructor(message, category, namespaceId, batchId) {
+    super(message, category);
+    this.namespaceId = namespaceId;
+    this.batchId = batchId;
+  }
+  namespaceId;
+  batchId;
+};
 async function waitForJob(job, signal, observe) {
   const deadline = Date.now() + 2 * 60 * 6e4;
   let current = job;
@@ -35817,7 +35867,7 @@ var SummaryCoordinator = class {
       this.rerunAutomatic.delete(chatId);
       if (control.signal.aborted || !tracksHealth) throw error62;
       this.pausedAutomatic.add(chatId);
-      await taskHealth.fail("summary", chatId, error62);
+      await taskHealth.fail("summary", chatId, error62, error62 instanceof OverviewFailure ? { namespaceId: error62.namespaceId, batchId: error62.batchId } : void 0);
       throw error62;
     }).finally(async () => {
       try {
@@ -36222,6 +36272,7 @@ var SummaryCoordinator = class {
     const limit = getSettings().automaticBatchLimit;
     const selected = limit > 0 ? targets.slice(0, limit) : targets;
     let completed = 0;
+    let failedOverview;
     for (const batch of selected) {
       if (failures.length || this.finishCurrent.has(state.catalog.chatId)) break;
       signal.throwIfAborted();
@@ -36230,6 +36281,7 @@ var SummaryCoordinator = class {
         state = await this.generateBatchOverview(state, batch.id, batch.messageIds.map((id) => byId.get(id)), decide, signal, void 0, permission);
         completed += 1;
       } catch (error62) {
+        failedOverview = batch.id;
         record3(`\u8865\u9F50\u6279\u6B21 ${batch.batchNumber} \u7684\u6279\u6B21\u603B\u7ED3\u5931\u8D25`, error62);
         state = await this.store.inspect(state.worldbookName);
       }
@@ -36237,11 +36289,10 @@ var SummaryCoordinator = class {
     if (failures.length) {
       await this.compression.reconcile(state);
       this.emitProgress(state);
-      throw new TaskFailureError(
-        `\u4E4B\u524D\u4E2D\u65AD\u7684\u6279\u6B21\u5C1A\u672A\u8865\u9F50\uFF0C\u81EA\u52A8\u603B\u7ED3\u5DF2\u6682\u505C\uFF0C\u672A\u5F00\u59CB\u65B0\u6279\u6B21\u3002
-${failures.join("\n")}`,
-        worstCategory(categories)
-      );
+      const message = `\u4E4B\u524D\u4E2D\u65AD\u7684\u6279\u6B21\u5C1A\u672A\u8865\u9F50\uFF0C\u81EA\u52A8\u603B\u7ED3\u5DF2\u6682\u505C\uFF0C\u672A\u5F00\u59CB\u65B0\u6279\u6B21\u3002
+${failures.join("\n")}`;
+      if (failedOverview) throw new OverviewFailure(message, worstCategory(categories), state.catalog.namespaceId, failedOverview);
+      throw new TaskFailureError(message, worstCategory(categories));
     }
     if (unsynced.length || completed) this.emitProgress(state);
     return { state, complete: completed === targets.length && !this.finishCurrent.has(state.catalog.chatId) };
@@ -36865,6 +36916,7 @@ ${failures.join("\n")}`,
       categories.push(category);
       console.error(`[Echoes] ${name}`, error62);
     };
+    let overviewFailed = false;
     try {
       state = await this.syncSlices(state, slices, state.catalog.pendingRetrievalDeletes, decide, signal);
       stage("\u5411\u91CF\u5C31\u7EEA\u5207\u7247", state.slices.filter((slice) => slice.batch.id === batchId && slice.batch.state === "ready").length);
@@ -36879,6 +36931,7 @@ ${failures.join("\n")}`,
       state = await this.generateBatchOverview(state, batchId, messages2, decide, signal, committed.undoOperationId);
       stage("\u6279\u6B21\u603B\u7ED3\u5B57\u7B26", state.batchOverviews?.find((item) => item.batch.id === batchId)?.content.length ?? 0);
     } catch (error62) {
+      overviewFailed = true;
       recordFailure("\u6279\u6B21\u603B\u7ED3\u5931\u8D25", error62);
       state = await this.store.inspect(committed.worldbookName);
     }
@@ -36900,11 +36953,10 @@ ${failures.join("\n")}`,
     signal.throwIfAborted();
     this.emitProgress(state);
     if (failures.length) {
-      throw new TaskFailureError(
-        `\u5207\u7247\u5DF2\u4FDD\u5B58\uFF0C\u68C0\u67E5\u70B9\u4FDD\u7559\uFF1B\u540E\u7EED\u81EA\u52A8\u6279\u6B21\u5DF2\u6682\u505C\u3002\u4E0B\u4E00\u6B21\u81EA\u52A8\u603B\u7ED3\u4F1A\u5148\u8865\u9F50\u7D22\u5F15\u548C\u6279\u6B21\u603B\u7ED3\uFF0C\u65E0\u9700\u91CD\u65B0\u751F\u6210\u5207\u7247\u3002
-${failures.join("\n")}`,
-        worstCategory(categories)
-      );
+      const message = `\u5207\u7247\u5DF2\u4FDD\u5B58\uFF0C\u68C0\u67E5\u70B9\u4FDD\u7559\uFF1B\u540E\u7EED\u81EA\u52A8\u6279\u6B21\u5DF2\u6682\u505C\u3002\u4E0B\u4E00\u6B21\u81EA\u52A8\u603B\u7ED3\u4F1A\u5148\u8865\u9F50\u7D22\u5F15\u548C\u6279\u6B21\u603B\u7ED3\uFF0C\u65E0\u9700\u91CD\u65B0\u751F\u6210\u5207\u7247\u3002
+${failures.join("\n")}`;
+      if (overviewFailed && failures.length === 1) throw new OverviewFailure(message, worstCategory(categories), state.catalog.namespaceId, batchId);
+      throw new TaskFailureError(message, worstCategory(categories));
     }
     return state;
   }
@@ -36928,9 +36980,14 @@ ${failures.join("\n")}`,
       options.signal?.addEventListener("abort", cancel, { once: true });
       let completed = 0;
       let currentBatchNumber;
+      let target;
+      await taskHealth.ensureLoaded(chatId);
+      const activePause = () => taskHealth.records(chatId).find((record3) => record3.kind === "summary" && !record3.lag);
+      if (activePause()) this.pausedAutomatic.add(chatId);
       try {
         if (options.signal?.aborted) cancel();
         signal.throwIfAborted();
+        if (SillyTavern.getContext().chatId !== chatId) throw new Error("\u804A\u5929\u5DF2\u5207\u6362\u3002");
         let state = await this.load();
         const existingIds = new Set(state.slices.map((slice) => slice.batch.id));
         if (batchIds.some((id) => !existingIds.has(id))) throw new Error("\u9009\u4E2D\u7684\u6279\u6B21\u5DF2\u5220\u9664\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u65B0\u9009\u62E9\u3002");
@@ -36939,6 +36996,7 @@ ${failures.join("\n")}`,
         for (const batch of batches) {
           signal.throwIfAborted();
           currentBatchNumber = batch.batchNumber;
+          target = { namespaceId: state.catalog.namespaceId, batchId: batch.id };
           options.onProgress?.(completed, batches.length, batch.batchNumber);
           await this.assertCurrentSourceUnchanged(state, batch);
           const byId = new Map(currentChatMessages().map((message) => [message.id, message]));
@@ -36949,6 +37007,11 @@ ${failures.join("\n")}`,
             defaultDecision,
             signal
           );
+          const paused = activePause()?.overview;
+          if (paused?.namespaceId === target.namespaceId && paused.batchId === batch.id) {
+            await taskHealth.succeed("summary", chatId);
+            if (state.catalog.autoRun && !this.finishCurrent.has(chatId) && !signal.aborted) this.pausedAutomatic.delete(chatId);
+          }
           completed += 1;
           options.onProgress?.(completed, batches.length, batch.batchNumber);
           if (this.finishCurrent.has(chatId)) break;
@@ -36957,11 +37020,17 @@ ${failures.join("\n")}`,
       } catch (error62) {
         if (signal.aborted || error62 instanceof Error && error62.name === "AbortError") throw error62;
         if (currentBatchNumber === void 0) throw error62;
-        throw new Error(`\u6279\u6B21 ${currentBatchNumber} \u751F\u6210\u5931\u8D25\uFF0C\u5DF2\u505C\u6B62\u540E\u7EED\u8C03\u7528\uFF1B\u6B64\u524D\u5B8C\u6210\u7684 ${completed} \u4E2A\u6279\u6B21\u603B\u7ED3\u5DF2\u4FDD\u7559\u3002${error62 instanceof Error ? error62.message : String(error62)}`, { cause: error62 });
+        const failure2 = new Error(`\u6279\u6B21 ${currentBatchNumber} \u751F\u6210\u5931\u8D25\uFF0C\u5DF2\u505C\u6B62\u540E\u7EED\u8C03\u7528\uFF1B\u6B64\u524D\u5B8C\u6210\u7684 ${completed} \u4E2A\u6279\u6B21\u603B\u7ED3\u5DF2\u4FDD\u7559\u3002${error62 instanceof Error ? error62.message : String(error62)}`, { cause: error62 });
+        const existing = activePause();
+        if (!existing || target && existing.overview?.namespaceId === target.namespaceId && existing.overview.batchId === target.batchId) {
+          this.pausedAutomatic.add(chatId);
+          await taskHealth.fail("summary", chatId, failure2, target);
+        }
+        throw failure2;
       } finally {
         options.signal?.removeEventListener("abort", cancel);
       }
-    }, defaultDecision);
+    }, defaultDecision, false);
   }
   stagePlan(state) {
     const settings = getSettings().summary;
@@ -38735,9 +38804,6 @@ function checkpointStart(state, messages2) {
   }
   return inspected.index + 1;
 }
-function extractionPendingMessageCount(state, messages2 = currentExtractionMessages()) {
-  return Math.max(0, messages2.length - checkpointStart(state, messages2));
-}
 function extractionContext(state) {
   const types2 = state.catalog.types.filter((type) => type.enabled);
   const typeIds = new Set(types2.map((type) => type.id));
@@ -38766,19 +38832,30 @@ async function buildSelection(state, mode, messages2) {
     expectedCheckpointHash: state.catalog.lastProcessedMessageHash
   };
 }
+function* confirmedBatchEnds(messages2, start, limit) {
+  let confirmation = messages2.length - 1;
+  while (confirmation > start && messages2[confirmation]?.role !== "user") confirmation -= 1;
+  for (let index = start + limit - 1; index < confirmation; index += 1) {
+    if (messages2[index]?.role !== "assistant") continue;
+    yield index;
+    index += limit - 1;
+  }
+}
+function extractionBacklog(state, limit, messages2 = currentExtractionMessages()) {
+  const start = checkpointStart(state, messages2);
+  let next = start;
+  let calls = 0;
+  for (const end of confirmedBatchEnds(messages2, start, limit)) {
+    if (end - next + 1 > 500) break;
+    calls += 1;
+    next = end + 1;
+  }
+  return { pending: next - start, calls, remaining: messages2.length - start };
+}
 async function automaticExtractionBatch(state, limit, messages2 = currentExtractionMessages()) {
   const start = checkpointStart(state, messages2);
-  const minimumEnd = start + limit - 1;
-  if (minimumEnd >= messages2.length) return null;
-  let confirmation = messages2.length - 1;
-  while (confirmation > minimumEnd && messages2[confirmation]?.role !== "user") confirmation -= 1;
-  let end = -1;
-  for (let index = minimumEnd; index < confirmation; index += 1) {
-    if (messages2[index]?.role !== "assistant") continue;
-    end = index;
-    break;
-  }
-  if (end < start) return null;
+  const { value: end, done } = confirmedBatchEnds(messages2, start, limit).next();
+  if (done) return null;
   if (end - start + 1 > 500) {
     throw new Error("\u8FBE\u5230\u9608\u503C\u540E\u7684\u9996\u4E2A\u5DF2\u786E\u8BA4 AI \u56DE\u590D\u8D85\u51FA\u5355\u6B21 500 \u6761\u6D88\u606F\u4E0A\u9650\uFF0C\u81EA\u52A8\u63D0\u53D6\u5DF2\u6682\u505C\u3002\u8BF7\u964D\u4F4E\u5355\u6279\u6D88\u606F\u6570\u6216\u5148\u624B\u52A8\u5206\u6279\u5904\u7406\u3002");
   }
@@ -39128,6 +39205,13 @@ function currentBatchMessages(prepared2) {
   const checkpoint = resolveCheckpointIndex(messages2, prepared2.expectedCheckpoint, prepared2.expectedCheckpointHash);
   return checkpoint === null || end <= checkpoint ? [] : messages2.slice(checkpoint + 1, end + 1);
 }
+var SubmissionFailure = class extends Error {
+  constructor(cause, release) {
+    super("\u7ED3\u6784\u5316\u63D0\u53D6\u63D0\u4EA4\u5931\u8D25\u3002", { cause });
+    this.release = release;
+  }
+  release;
+};
 var ExtractionCoordinator = class {
   store = new WorldbookMemoryStore();
   active = /* @__PURE__ */ new Map();
@@ -39185,6 +39269,19 @@ var ExtractionCoordinator = class {
   }
   runAutomatic() {
     return this.start("auto", false, { automatic: true });
+  }
+  /** One user-requested pass over confirmed batches, independent of the background switch. */
+  async runCatchUp(chatId) {
+    if (!isJobRecoveryChatCurrent(chatId)) return;
+    await taskHealth.ensureLoaded(chatId);
+    if (!isJobRecoveryChatCurrent(chatId) || this.isRunning(chatId)) return;
+    if (this.reviews.has(chatId)) throw new Error("\u8BF7\u5148\u63D0\u4EA4\u6216\u91CD\u8BD5\u5F53\u524D\u5F85\u5BA1\u6838\u6279\u6B21\u3002");
+    if (this.cleaningRetries.has(chatId)) throw new Error("\u4E0A\u6B21\u8D44\u6599\u6E05\u6D17\u672A\u5B8C\u6210\uFF0C\u8BF7\u5148\u91CD\u8BD5\u6E05\u6D17\u6216\u624B\u52A8\u5904\u7406\u4E0B\u4E00\u6279\u3002");
+    if (taskHealth.records(chatId).some((record3) => record3.kind === "extraction" && !record3.lag)) {
+      throw new Error("\u4E0A\u6B21\u7ED3\u6784\u5316\u63D0\u53D6\u672A\u5B8C\u6210\uFF0C\u8BF7\u5148\u68C0\u67E5\u540E\u53F0\u4EFB\u52A1\u5E76\u660E\u786E\u91CD\u8BD5\u3002");
+    }
+    this.pauses.delete(chatId);
+    await this.start("auto", true, { catchUp: true, automatic: true, expectedChatId: chatId });
   }
   runManual() {
     const chatId = SillyTavern.getContext().chatId ?? "";
@@ -39514,13 +39611,22 @@ var ExtractionCoordinator = class {
   }
   async run(mode, userInitiated, signal, recovery, lockedChatId) {
     const continueAutomatically = mode === "auto";
+    if (continueAutomatically && !userInitiated && !recovery.allowResend) {
+      await taskHealth.ensureLoaded(lockedChatId);
+      const failure2 = taskHealth.records(lockedChatId).find((record3) => record3.kind === "extraction" && !record3.lag);
+      if (failure2 && !await hasActiveJob("extraction", lockedChatId)) {
+        if (!signal.aborted && isJobRecoveryChatCurrent(lockedChatId)) this.pauses.set(lockedChatId, failure2.message);
+        return;
+      }
+      if (!isJobRecoveryChatCurrent(lockedChatId)) return;
+    }
     let firstBatch = true;
     while (true) {
       let state = null;
       let prepared2;
       try {
         signal.throwIfAborted();
-        state = mode === "auto" && !(userInitiated && firstBatch) ? await this.store.loadForAutomation(signal) : await this.store.load(signal);
+        state = mode === "auto" && !recovery.catchUp && !(userInitiated && firstBatch) ? await this.store.loadForAutomation(signal) : await this.store.load(signal);
         if (!state || !isJobRecoveryChatCurrent(lockedChatId)) return;
         if (state.catalog.chatId !== lockedChatId) throw new Error("\u7ED3\u6784\u5316\u8BB0\u5FC6\u4E16\u754C\u4E66\u4E0E\u5F53\u524D\u804A\u5929\u4E0D\u5339\u914D\u3002");
         const cleaning = this.cleaningRetries.get(lockedChatId);
@@ -39533,8 +39639,10 @@ var ExtractionCoordinator = class {
         const outcome = await this.executePrepared(state, prepared2, signal, firstBatch ? recovery : { automatic: true });
         if (outcome !== "committed") return;
         firstBatch = false;
-      } catch (error62) {
+      } catch (failure2) {
+        const error62 = failure2 instanceof SubmissionFailure ? failure2.cause : failure2;
         if (error62 instanceof ExtractionBatchUnavailableError) {
+          if (error62.mode === "auto" && taskHealth.records(lockedChatId).some((record3) => record3.kind === "extraction" && !record3.lag)) return;
           if (mode !== "cleaning" && !this.reviews.has(lockedChatId) && !this.pauses.has(lockedChatId)) {
             await taskHealth.succeed("extraction", lockedChatId);
           }
@@ -39546,6 +39654,7 @@ var ExtractionCoordinator = class {
         const blocked2 = error62 instanceof ExtractionCheckpointMissingError;
         this.pauses.set(lockedChatId, message);
         if (mode !== "cleaning") await taskHealth.fail("extraction", lockedChatId, error62);
+        if (failure2 instanceof SubmissionFailure) await failure2.release();
         this.traces.set(lockedChatId, {
           chatId: lockedChatId,
           worldbookName: state?.worldbookName ?? window.TavernHelper?.getChatWorldbookName("current") ?? "",
@@ -39562,7 +39671,7 @@ var ExtractionCoordinator = class {
         if (userInitiated) throw error62;
         return;
       }
-      if (!continueAutomatically || SillyTavern.getContext().chatId !== lockedChatId) return;
+      if (!continueAutomatically || signal.aborted || SillyTavern.getContext().chatId !== lockedChatId) return;
       mode = "auto";
     }
   }
@@ -39603,9 +39712,19 @@ var ExtractionCoordinator = class {
       guard();
       const reused = await reusableJob("extraction", chatId, identity, { ...recovery, signal, assertCurrent: guard });
       guard();
-      if (!reused) await recovery.onResend?.();
-      guard();
-      const accepted = (reused ? Promise.resolve(reused) : echoesApi.startExtraction(frozen)).then(async (initial2) => {
+      const submit = async () => {
+        const release = prepared2.batch.mode === "cleaning" ? void 0 : await reserveExtractionSubmission(identity);
+        try {
+          guard();
+          await recovery.onResend?.();
+          guard();
+          return await echoesApi.startExtraction(frozen);
+        } catch (error62) {
+          if (release) throw new SubmissionFailure(error62, release);
+          throw error62;
+        }
+      };
+      const accepted = (reused ? Promise.resolve(reused) : submit()).then(async (initial2) => {
         assertJobIdentity(initial2, "extraction");
         const cancelLate = () => {
           void echoesApi.cancelJob(initial2.id).catch((error62) => console.error("[Echoes] Failed to cancel late structured-memory job.", error62));
@@ -39741,7 +39860,7 @@ var ExtractionCoordinator = class {
       });
       await forgetActiveJob("extraction", chatId, identity, job.id);
       this.rememberedModes.delete(chatId);
-      this.pauses.delete(prepared2.request.chatId);
+      if (!signal.aborted) this.pauses.delete(prepared2.request.chatId);
       await taskHealth.succeed("extraction", prepared2.request.chatId);
       const skippedNote = rejectedCount > 0 ? `\uFF08\u5DF2\u8DF3\u8FC7 ${rejectedCount} \u6761\u65E0\u6548\u64CD\u4F5C\uFF09` : "";
       if (rejectedCount > 0 && typeof toastr !== "undefined") {
@@ -44829,12 +44948,24 @@ var CATEGORY_TEXT = {
   ambiguous: "\u4E0A\u6B21\u8BF7\u6C42\u53EF\u80FD\u5DF2\u8BA1\u8D39",
   manual: "\u9700\u8981\u4F60\u68C0\u67E5"
 };
+async function catchUpTask(ctx, kind) {
+  ctx.guard();
+  const extraction = kind === "extraction";
+  await ctx.run(
+    `${TASK_LABELS[kind]}\u8865\u9F50`,
+    () => extraction ? extractionCoordinator.runCatchUp(ctx.chatId) : taskHealth.retry(kind, ctx.chatId),
+    extraction ? () => extractionCoordinator.stopCurrent() : void 0,
+    kind
+  );
+  await ctx.refresh();
+}
 function recordLine(ctx, record3) {
   const floors = Math.max(0, SillyTavern.getContext().chat.length - record3.floor);
   const state = record3.lag ? `\u843D\u540E ${floors} \u697C` : `\u5DF2\u6682\u505C ${floors} \u697C`;
   const retrying = taskHealth.isRetrying(record3.kind, record3.chatId);
   const category = record3.category === "safe" && taskHealth.canAutoRetry(record3) ? "\u53EF\u5B89\u5168\u91CD\u8BD5\uFF0C\u4F1A\u81EA\u52A8\u91CD\u8BD5" : record3.category === "ambiguous" && record3.ambiguousRetried ? "\u81EA\u52A8\u91CD\u8BD5\u5DF2\u7528\u5B8C\uFF0C\u9700\u8981\u4F60\u786E\u8BA4" : CATEGORY_TEXT[record3.category];
   const retry = async () => {
+    if (record3.lag) return catchUpTask(ctx, record3.kind);
     await ctx.run(`${TASK_LABELS[record3.kind]}\u91CD\u8BD5`, () => taskHealth.retry(record3.kind, record3.chatId), void 0, record3.kind);
     await ctx.refresh();
   };
@@ -44865,7 +44996,7 @@ function backlogText(item) {
 async function taskHealthCard(ctx) {
   await taskHealth.ensureLoaded(ctx.chatId);
   const records2 = taskHealth.records(ctx.chatId);
-  const backlog = (await taskHealth.backlog()).filter((item) => item.calls > 0);
+  const backlog = (await taskHealth.backlog()).filter((item) => item.calls > 0 && !(item.kind === "extraction" && records2.some((record3) => record3.kind === item.kind && !record3.lag)));
   ctx.signal.throwIfAborted();
   const catchUp = backlog.length ? h(
     "div",
@@ -44874,10 +45005,7 @@ async function taskHealthCard(ctx) {
       "div",
       "ec-row",
       h("span", "", backlogText(item)),
-      button("\u5168\u90E8\u8865\u9F50", async () => {
-        await ctx.run(`${TASK_LABELS[item.kind]}\u8865\u9F50`, () => taskHealth.retry(item.kind, ctx.chatId), void 0, item.kind);
-        await ctx.refresh();
-      }, { small: true, icon: "forward" })
+      button("\u5168\u90E8\u8865\u9F50", () => catchUpTask(ctx, item.kind), { small: true, icon: "forward" })
     ))
   ) : null;
   return card(
@@ -53550,13 +53678,13 @@ function installTaskHealth(summary) {
     if (!book || extractionCoordinator.isRunning()) return { lag: null, backlog: null };
     const state = await extractionCoordinator.store.inspect(book);
     if (state.catalog.chatId !== SillyTavern.getContext().chatId) return { lag: null, backlog: null };
-    const pending = extractionPendingMessageCount(state);
     const size = getSettings().extractionMessageCount;
-    const backlog = { kind: "extraction", pending, calls: Math.ceil(pending / Math.max(1, size)) };
+    const { pending, calls, remaining } = extractionBacklog(state, size);
+    const backlog = { kind: "extraction", pending, calls };
     const pause = extractionCoordinator.pauseReason();
     if (!state.catalog.automation.enabled || pause?.startsWith("\u7528\u6237\u505C\u6B62\u4E86")) return { lag: null, backlog };
     const message = pause ?? "\u7ED3\u6784\u5316\u8BB0\u5FC6\u6CA1\u6709\u8DDF\u4E0A\u804A\u5929\u8FDB\u5EA6\uFF0C\u53EF\u80FD\u56E0\u4E3A\u4E4B\u524D\u7684\u4EFB\u52A1\u4E2D\u65AD\u3002";
-    return { lag: { behind: pending - size, message, category: pause ? "manual" : "safe" }, backlog };
+    return { lag: { behind: remaining - size, message, category: pause ? "manual" : "safe" }, backlog };
   });
   taskHealth.setProbe("status", async () => {
     const book = currentBook();
